@@ -1,0 +1,15 @@
+<!--suppress PluginXmlRegistrationCheck -->
+<!-- Vibe Accounting customization module: registers custom actions and extensions -->
+<idea-plugin>
+  <extensions defaultExtensionNs="com.intellij">
+    <newProjectWizard.generator implementation="com.intellij.ide.wizard.language.EmptyProjectGeneratorNewProjectWizard"/>
+  </extensions>
+
+  <actions>
+    <action id="WelcomeScreen.CreateNewProject"
+            class="com.vibeaccounting.ide.wizard.VibeAccountingNewProjectAction"
+            text="New Project">
+      <add-to-group group-id="NewProjectOrModuleGroup"/>
+    </action>
+  </actions>
+</idea-plugin>

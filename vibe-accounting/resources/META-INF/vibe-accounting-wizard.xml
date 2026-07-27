@@ -1,0 +1,11 @@
+<idea-plugin>
+  <extensions defaultExtensionNs="com.intellij">
+    <newProjectWizard.generator implementation="com.intellij.ide.wizard.language.EmptyProjectGeneratorNewProjectWizard"/>
+  </extensions>
+
+  <actions>
+    <action id="WelcomeScreen.CreateNewProject"
+            class="com.vibeaccounting.ide.wizard.VibeAccountingNewProjectAction"
+            text="New Project"/>
+  </actions>
+</idea-plugin>
