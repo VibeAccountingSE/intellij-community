@@ -1,0 +1,31 @@
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+jvm_library(
+    name = "vibe-accounting-customization",
+    srcs = glob(["src/**/*.kt"]),
+    resource_strip_prefix = "resources",
+    resources = glob(["resources/**/*"]),
+    module_name = "vibe.accounting.customization",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@lib//:kotlin-stdlib",
+        "//platform/core-api:core",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/ide-core:ide-core",
+        "//platform/ide-core-impl:ide-core-impl",
+        "//platform/lang-core:lang-core",
+        "//platform/lang-impl:lang-impl",
+        "//platform/platform-api:ide",
+        "//platform/platform-impl:ide-impl",
+        "//platform/projectModel-api:projectModel",
+        "//platform/util:util-ui",
+        "//platform/welcome-screen-impl:welcomeScreen-impl",
+    ],
+)
+
+exports_files(
+    [
+        "vibe.accounting.customization.iml",
+    ],
+    visibility = ["//visibility:public"],
+)

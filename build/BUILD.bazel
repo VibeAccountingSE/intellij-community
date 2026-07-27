@@ -84,6 +84,23 @@ intellij_dev_binary_community(
     platform_prefix = "AndroidStudio",
 )
 
+intellij_dev_binary_community(
+    name = "vibe_accounting",
+    platform_prefix = "VibeAccounting",
+    jvm_flags = ["-Dsplash=true"],
+)
+
+java_binary(
+    name = "va_build_target",
+    add_opens = INTELLIJ_ADD_OPENS,
+    data = ALL_COMMUNITY_TARGETS + [BAZEL_TARGETS_JSON_COMMUNITY],
+    jvm_flags = [
+        "-Dintellij.build.bazel.targets.json.file=$(rlocationpath %s)" % BAZEL_TARGETS_JSON_COMMUNITY,
+    ],
+    main_class = "VibeAccountingInstallersBuildTarget",
+    runtime_deps = [":build"],
+)
+
 ### auto-generated section `build intellij.idea.community.build` start
 
 jvm_library(
