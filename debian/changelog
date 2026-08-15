@@ -1,0 +1,8 @@
+vibe-accounting (0.1.0) resolute; urgency=medium
+
+  * Mission 3: First packaged build
+  * Semver version scheme (0.1.0)
+  * Splash screen shows version
+  * Desktop integration with .desktop entry
+
+ -- Rene Malmgren <duke_h3@dwdc.club>  Fri, 15 Aug 2026 23:00:00 +0200

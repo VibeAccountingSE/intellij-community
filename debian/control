@@ -1,0 +1,16 @@
+Source: vibe-accounting
+Section: editors
+Priority: optional
+Maintainer: Rene Malmgren <duke_h3@dwdc.club>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: vibe-accounting
+Architecture: amd64
+Depends: ${misc:Depends}, libx11-6, libxrender1, libxi6, libxtst6, libfontconfig1, fonts-dejavu
+Description: AI-assisted accounting IDE
+ Vibe Accounting is a purpose-built IDE for accounting workflows,
+ based on the IntelliJ Platform. It bundles Agent Workbench, MCP
+ server, Git integration, and a lean set of editing plugins for
+ structured data files (JSON, YAML, Markdown, Properties, TOML).

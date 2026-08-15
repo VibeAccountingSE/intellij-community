@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Vibe Accounting
+GenericName=Accounting IDE
+Comment=AI-assisted accounting IDE based on IntelliJ Platform
+Exec=vibe-accounting %u
+Icon=vibe-accounting
+Terminal=false
+Categories=Office;Finance;Development;IDE;
+StartupWMClass=jetbrains-vibe-accounting

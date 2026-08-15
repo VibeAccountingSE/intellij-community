@@ -1,0 +1,33 @@
+#!/usr/bin/make -f
+
+%:
+	dh $@
+
+override_dh_auto_clean:
+
+override_dh_auto_configure:
+
+override_dh_auto_build:
+
+override_dh_auto_test:
+
+override_dh_auto_install:
+	# Extract pre-built tarball into /opt/vibe-accounting
+	mkdir -p debian/vibe-accounting/opt
+	tar xzf $(TARBALL) -C debian/vibe-accounting/opt
+	# Symlink launcher into /usr/bin
+	mkdir -p debian/vibe-accounting/usr/bin
+	ln -s /opt/vibe-accounting/bin/vibe-accounting debian/vibe-accounting/usr/bin/vibe-accounting
+	# Desktop entry
+	mkdir -p debian/vibe-accounting/usr/share/applications
+	cp debian/vibe-accounting.desktop debian/vibe-accounting/usr/share/applications/
+	# Icon
+	mkdir -p debian/vibe-accounting/usr/share/icons/hicolor/scalable/apps
+	cp debian/vibe-accounting/opt/vibe-accounting/bin/vibe-accounting.svg \
+		debian/vibe-accounting/usr/share/icons/hicolor/scalable/apps/vibe-accounting.svg
+
+override_dh_strip:
+	dh_strip --exclude=jbr
+
+override_dh_shlibdeps:
+	dh_shlibdeps --exclude=jbr
