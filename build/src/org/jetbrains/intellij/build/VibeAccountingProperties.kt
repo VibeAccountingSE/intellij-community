@@ -88,12 +88,12 @@ open class VibeAccountingProperties(
   override fun getSystemSelector(
     appInfo: ApplicationInfoProperties,
     buildNumber: String,
-  ): String = "VibeAccounting${appInfo.majorVersion}.${appInfo.minorVersionMainPart}"
+  ): String = "VibeAccounting0.1"
 
   override fun getBaseArtifactName(
     appInfo: ApplicationInfoProperties,
     buildNumber: String,
-  ): String = "vibe-accounting-$buildNumber"
+  ): String = "vibe-accounting-${appInfo.fullVersion}"
 
   override fun getOutputDirectoryName(
     appInfo: ApplicationInfoProperties,
