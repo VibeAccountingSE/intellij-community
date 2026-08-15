@@ -12,6 +12,12 @@ object VibeAccountingInstallersBuildTarget {
   fun main(args: Array<String>) {
     runBlocking(Dispatchers.Default) {
       val options = BuildOptions()
+      options.buildStepsToSkip = options.buildStepsToSkip + setOf(
+        BuildOptions.SEARCHABLE_OPTIONS_INDEX_STEP,
+        BuildOptions.NON_BUNDLED_PLUGINS_STEP,
+        BuildOptions.VALIDATE_PLUGINS_TO_BE_PUBLISHED,
+      )
+      options.setTargetOsAndArchToCurrent()
       val context = createBuildContext(
         projectHome = COMMUNITY_ROOT.communityRoot,
         productProperties = VibeAccountingProperties(COMMUNITY_ROOT.communityRoot),

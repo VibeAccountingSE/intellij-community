@@ -23,6 +23,20 @@ jvm_library(
     ],
 )
 
+jvm_library(
+    name = "vibe-accounting-customization_test_lib",
+    testonly = True,
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "vibe.accounting.customization",
+    visibility = ["//visibility:public"],
+    runtime_deps = [
+        ":vibe-accounting-customization",
+    ],
+)
+
 exports_files(
     [
         "vibe.accounting.customization.iml",
