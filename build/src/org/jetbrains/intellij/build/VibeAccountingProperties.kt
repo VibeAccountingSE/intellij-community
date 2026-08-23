@@ -98,4 +98,8 @@ open class VibeAccountingProperties(
   override fun getOutputDirectoryName(
     appInfo: ApplicationInfoProperties,
   ): String = "vibe-accounting"
+
+  override suspend fun getAdditionalPluginPaths(context: BuildContext): List<Path> = listOf(
+    communityHomeDir.resolve("vibe-accounting/bundled-plugins/ide-workspace"),
+  )
 }
