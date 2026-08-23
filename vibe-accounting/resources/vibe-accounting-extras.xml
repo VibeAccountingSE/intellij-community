@@ -3,6 +3,7 @@
 <idea-plugin>
   <extensions defaultExtensionNs="com.intellij">
     <moduleType id="GENERAL_MODULE" implementationClass="com.intellij.openapi.module.GeneralModuleType"/>
+    <projectAttachProcessor implementation="com.intellij.platform.ModuleAttachProcessor"/>
     <newProjectWizard.generator implementation="com.intellij.ide.wizard.language.EmptyProjectGeneratorNewProjectWizard"/>
   </extensions>
 
