@@ -31,3 +31,10 @@ override_dh_strip:
 
 override_dh_shlibdeps:
 	dh_shlibdeps --exclude=jbr
+
+override_dh_strip_nondeterminism:
+	# IntelliJ jars contain an IKV index appended after the zip central
+	# directory.  dh_strip_nondeterminism rewrites zip timestamps, which
+	# shifts the central directory and corrupts the IKV offsets, causing
+	# a launch-time crash.  Skip the entire /opt tree.
+	dh_strip_nondeterminism --exclude=opt/
