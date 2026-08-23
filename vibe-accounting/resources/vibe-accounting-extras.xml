@@ -2,6 +2,7 @@
 <!-- Vibe Accounting customization module: registers custom actions and extensions -->
 <idea-plugin>
   <extensions defaultExtensionNs="com.intellij">
+    <moduleType id="GENERAL_MODULE" implementationClass="com.intellij.openapi.module.GeneralModuleType"/>
     <newProjectWizard.generator implementation="com.intellij.ide.wizard.language.EmptyProjectGeneratorNewProjectWizard"/>
   </extensions>
 
