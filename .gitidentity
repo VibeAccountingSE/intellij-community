@@ -1,0 +1,18 @@
+# The identity this repository is signed with.
+#
+# Not read automatically: git ignores tracked config files, deliberately, so a
+# cloned repository cannot impose a signing key on you. Opt in once per clone:
+#
+#     git config include.path ../.gitidentity
+#
+# With user.useConfigOnly = true set globally, forgetting that step makes
+# commits fail rather than silently signing with the wrong key.
+
+[user]
+	name = Rene Malmgren
+	email = rm@h3.se
+	signingkey = F180F546EA87EFE4E603DE806B8861461E7CB1CF
+[commit]
+	gpgsign = true
+[gpg]
+	format = openpgp
