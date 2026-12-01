@@ -218,17 +218,19 @@ public class DefaultInspectionToolResultExporter implements InspectionToolResult
 
   private void exportResult(@NotNull RefEntity refEntity, @NotNull CommonProblemDescriptor descriptor, @NotNull Element element) {
     PsiElement psiElement = descriptor instanceof ProblemDescriptor problemDescriptor ? problemDescriptor.getPsiElement() : null;
-    InspectionToolWrapper<?,?> toolWrapper =
-      myToolWrapper.getTool() instanceof AggregateResultsInspection ? getToolWrapperFromDescriptor(descriptor) : myToolWrapper;
+    InspectionToolWrapper<?,?> toolWrapper = getToolWrapper(descriptor);
     try {
       @NonNls Element problemClassElement = new Element(INSPECTION_RESULTS_PROBLEM_CLASS_ELEMENT);
       problemClassElement.setAttribute(INSPECTION_RESULTS_ID_ATTRIBUTE, toolWrapper.getShortName());
       problemClassElement.addContent(sanitizeIllegalXmlChars(toolWrapper.getDisplayName()));
 
-      HighlightSeverity severity = InspectionToolResultExporter.getSeverity(refEntity, psiElement, this);
+      HighlightDisplayKey delegateKey = toolWrapper == myToolWrapper ? null : toolWrapper.getDisplayKey();
+      HighlightSeverity severity = delegateKey == null
+                                   ? InspectionToolResultExporter.getSeverity(refEntity, psiElement, this)
+                                   : myContext.getCurrentProfile().getErrorLevel(delegateKey, psiElement).getSeverity();
 
       SeverityRegistrar severityRegistrar = myContext.getCurrentProfile().getProfileManager().getSeverityRegistrar();
-      HighlightInfoType type = descriptor instanceof ProblemDescriptor problemDescriptor
+      HighlightInfoType type = descriptor instanceof ProblemDescriptor problemDescriptor && delegateKey == null
                                ? ProblemDescriptorUtil.highlightTypeFromDescriptor(problemDescriptor, severity, severityRegistrar)
                                : ProblemDescriptorUtil.getHighlightInfoType(ProblemHighlightType.GENERIC_ERROR_OR_WARNING, severity, severityRegistrar);
       problemClassElement.setAttribute(INSPECTION_RESULTS_SEVERITY_ATTRIBUTE, type.getSeverity(psiElement).getName());
@@ -301,6 +303,10 @@ public class DefaultInspectionToolResultExporter implements InspectionToolResult
       }
       LOG.error(message, e);
     }
+  }
+
+  protected @NotNull InspectionToolWrapper<?, ?> getToolWrapper(@NotNull CommonProblemDescriptor descriptor) {
+    return myToolWrapper.getTool() instanceof AggregateResultsInspection ? getToolWrapperFromDescriptor(descriptor) : myToolWrapper;
   }
 
   private @NotNull InspectionToolWrapper<?, ?> getToolWrapperFromDescriptor(@NotNull CommonProblemDescriptor commonDescriptor) {
@@ -527,7 +533,7 @@ public class DefaultInspectionToolResultExporter implements InspectionToolResult
         VirtualFile file = base.getContainingFile();
         if (file != null) {
           LOG.assertTrue(ensureNotInjectedFile(file).equals(entityFile),
-                         "descriptor and containing entity files should be the same; descriptor: " + d.getDescriptionTemplate() + 
+                         "descriptor and containing entity files should be the same; descriptor: " + d.getDescriptionTemplate() +
                          ", entityFile: " + entityFile.getName());
         }
       }

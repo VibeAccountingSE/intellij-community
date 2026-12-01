@@ -27,11 +27,12 @@ import com.jetbrains.python.psi.PySliceItem;
 import com.jetbrains.python.psi.PySubscriptionExpression;
 import com.jetbrains.python.psi.impl.references.PyOperatorReference;
 import com.jetbrains.python.psi.resolve.PyResolveContext;
+import com.jetbrains.python.psi.types.PyAnyType;
 import com.jetbrains.python.psi.types.PyClassType;
-import com.jetbrains.python.psi.types.PyCollectionType;
 import com.jetbrains.python.psi.types.PyLiteralType;
 import com.jetbrains.python.psi.types.PyTupleType;
 import com.jetbrains.python.psi.types.PyType;
+import com.jetbrains.python.psi.types.PyTypeChecker;
 import com.jetbrains.python.psi.types.PyTypeUtil;
 import com.jetbrains.python.psi.types.PyTypedDictType;
 import com.jetbrains.python.psi.types.PyUnionType;
@@ -42,6 +43,8 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+
+import static com.jetbrains.python.psi.types.PyTypeUtilKt.isUnknown;
 
 
 public class PySubscriptionExpressionImpl extends PyElementImpl implements PySubscriptionExpression {
@@ -61,7 +64,11 @@ public class PySubscriptionExpressionImpl extends PyElementImpl implements PySub
       final PyType operandType = context.getType(getOperand());
       if (indexExpression instanceof PySliceItem) {
         if (operandType instanceof PyTupleType) {
-          return ((PyTupleType)operandType).isHomogeneous() ? operandType : PyBuiltinCache.getInstance(this).getTupleType();
+          if (((PyTupleType)operandType).isHomogeneous()) {
+            return operandType;
+          }
+          final PyClassType tupleType = PyBuiltinCache.getInstance(this).getTupleType();
+          return tupleType != null ? tupleType : PyAnyType.getUnknown();
         }
       }
       else {
@@ -73,33 +80,65 @@ public class PySubscriptionExpressionImpl extends PyElementImpl implements PySub
             }
             return tupleType.getElementType(index);
           });
-          return PyUnionType.union(possibleTypes);
+          return PyUnionType.unionOrUnknown(possibleTypes);
         }
         if (operandType instanceof PyTypedDictType typedDictType) {
-          List<String> indexPossibleValues = getIndexExpressionPossibleValues(indexExpression, context, String.class);
-          if (typedDictType.getExtraItemsType() != null && !typedDictType.isClosed()) {
-            List<PyType> types = new ArrayList<>();
-            for (String indexValue : indexPossibleValues) {
-              if (typedDictType.getFields().containsKey(indexValue)) {
-                types.add(typedDictType.getElementType(indexValue));
-              }
-              else {
-                types.add(typedDictType.getExtraItemsType());
-              }
-            }
-            return PyUnionType.union(types);
-          }
-          return PyUnionType.union(ContainerUtil.map(indexPossibleValues, typedDictType::getElementType));
+          return typedDictType.isDefinition()
+                 ? parameterizeTypedDictDeclaration(typedDictType, context)
+                 : getTypedDictSubscriptionType(typedDictType, indexExpression, context);
         }
-        if (operandType instanceof PyClassType) {
+        if (operandType instanceof PyClassType classType &&
+            !(classType.isDefinition() && PyTypeUtil.hasMetaclassGetItem(classType.getPyClass(), context))) {
           PyType parameterizedType = Ref.deref(PyTypingTypeProvider.getType(this, context));
-          if (parameterizedType instanceof PyCollectionType collectionType) {
-            return collectionType.toClass();
+          if (parameterizedType instanceof PyClassType pyClassType && pyClassType.isParameterized()) {
+            return pyClassType.toClass();
           }
         }
       }
     }
     return PyCallExpressionHelper.getCallType(this, context, key);
+  }
+
+  /**
+   * A TypedDict without type parameters cannot be parameterized, and the expression still denotes the class, so the declaration
+   * type is returned rather than the `dict` class the generic fallback would answer with.
+   */
+  private @NotNull PyType parameterizeTypedDictDeclaration(@NotNull PyTypedDictType declarationType,
+                                                           @NotNull TypeEvalContext context) {
+    final PyType parameterizedType = Ref.deref(PyTypingTypeProvider.getType(this, context));
+    if (parameterizedType instanceof PyTypedDictType typedDictType && typedDictType.isParameterized()) {
+      return typedDictType.toClass();
+    }
+    return declarationType;
+  }
+
+  /** The extra items type is asked for only when a key is really missing: evaluating it costs as much as an item type. */
+  private static @Nullable PyType getTypedDictSubscriptionType(@NotNull PyTypedDictType typedDictType,
+                                                               @NotNull PyExpression indexExpression,
+                                                               @NotNull TypeEvalContext context) {
+    List<String> keys = getIndexExpressionPossibleValues(indexExpression, context, String.class);
+    if (keys.isEmpty()) {
+      if (typedDictType.isClosed() || !isStringIndex(indexExpression, context)) return PyAnyType.getUnknown();
+      PyType extraItemsType = typedDictType.extraItemsType(context);
+      if (extraItemsType == null || isUnknown(extraItemsType)) return PyAnyType.getUnknown();
+      // Non-literal `str` key: the value can be any declared item or an explicitly typed extra item.
+      List<PyType> types =
+        new ArrayList<>(ContainerUtil.map(typedDictType.fields(context).values(), PyTypedDictType.FieldTypeAndTotality::getType));
+      types.add(extraItemsType);
+      return PyUnionType.union(types);
+    }
+
+    List<PyType> types = new ArrayList<>();
+    for (String key : keys) {
+      PyTypedDictType.FieldTypeAndTotality field = typedDictType.fields(context).get(key);
+      if (field != null) {
+        types.add(field.getType());
+        continue;
+      }
+      PyType extraItemsType = typedDictType.isClosed() ? null : typedDictType.extraItemsType(context);
+      types.add(extraItemsType != null ? extraItemsType : PyAnyType.getUnknown());
+    }
+    return PyUnionType.union(types);
   }
 
   @ApiStatus.Internal
@@ -129,6 +168,18 @@ public class PySubscriptionExpressionImpl extends PyElementImpl implements PySub
       result.add(val);
     }
     return result;
+  }
+
+  private static boolean isStringIndex(@Nullable PyExpression indexExpression, @NotNull TypeEvalContext context) {
+    if (indexExpression == null) {
+      return false;
+    }
+    PyType indexType = context.getType(indexExpression);
+    if (indexType == null || isUnknown(indexType)) {
+      return false;
+    }
+    PyType strType = PyBuiltinCache.getInstance(indexExpression).getStrType();
+    return strType != null && PyTypeChecker.match(strType, indexType, context);
   }
 
   @SuppressWarnings("unchecked")

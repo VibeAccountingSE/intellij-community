@@ -4,11 +4,11 @@ package org.jetbrains.jewel.foundation.search
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.jewel.foundation.GenerateDataFunctions
 import org.jetbrains.jewel.foundation.InternalJewelApi
-import org.jetbrains.jewel.foundation.search.SpeedSearchMatcher.Companion.patternMatcher
 import org.jetbrains.jewel.foundation.search.SpeedSearchMatcher.MatchResult
 import org.jetbrains.jewel.foundation.search.impl.ExactSubstringSpeedSearchMatcher
 import org.jetbrains.jewel.foundation.search.impl.PatternSpeedSearchMatcher
 
+/** A functional interface for matching text against a search pattern, returning matched character ranges. */
 public fun interface SpeedSearchMatcher {
     /**
      * Returns a [MatchResult.Match] with a list of ranges from the where the pattern matches, or [MatchResult.NoMatch]
@@ -22,6 +22,7 @@ public fun interface SpeedSearchMatcher {
      */
     public fun matches(text: CharSequence?): MatchResult = matches(text?.toString())
 
+    /** Factory methods for creating [SpeedSearchMatcher] instances: [exactSubstringMatcher] and [patternMatcher]. */
     public companion object {
         /**
          * Returns a [SpeedSearchMatcher] that searches for the given [pattern] in the text.
@@ -77,17 +78,24 @@ public fun interface SpeedSearchMatcher {
             caseSensitivity: MatchingCaseSensitivity = MatchingCaseSensitivity.None,
             ignoredSeparators: String = "",
         ): SpeedSearchMatcher =
-            PatternSpeedSearchMatcher(
-                basePattern = pattern.convertToPattern(matchFromBeginning),
-                options = caseSensitivity,
-                ignoredSeparators = ignoredSeparators,
-                containsMatcher = exactSubstringMatcher(pattern, caseSensitivity != MatchingCaseSensitivity.All),
-            )
+            if (pattern.isBlank()) {
+                EmptySpeedSearchMatcher
+            } else {
+                PatternSpeedSearchMatcher(
+                    basePattern = pattern.convertToPattern(matchFromBeginning),
+                    options = caseSensitivity,
+                    ignoredSeparators = ignoredSeparators,
+                    containsMatcher = exactSubstringMatcher(pattern, caseSensitivity != MatchingCaseSensitivity.All),
+                )
+            }
     }
 
+    /** The result of a [SpeedSearchMatcher.matches] call: either [NoMatch] or a [Match] with matched ranges. */
     public sealed interface MatchResult {
+        /** Indicates that the text did not match the search pattern. */
         public object NoMatch : MatchResult
 
+        /** Indicates a successful match, containing the list of matched [ranges] within the text. */
         @GenerateDataFunctions
         public class Match(public val ranges: List<IntRange>) : MatchResult {
             override fun equals(other: Any?): Boolean {
@@ -104,11 +112,42 @@ public fun interface SpeedSearchMatcher {
             override fun toString(): String = "Match(ranges=$ranges)"
         }
 
+        /** Companion object for [MatchResult]. */
         public companion object {
             internal fun from(ranges: List<IntRange>?): MatchResult =
                 if (ranges.isNullOrEmpty()) NoMatch else Match(ranges)
         }
     }
+}
+
+/**
+ * Wraps this matcher so that match results are reused for texts that have already been matched.
+ *
+ * Results are held in an LRU cache of up to 100 entries, keyed by the text's `String` form, so a mutable [CharSequence]
+ * is snapshotted at call time rather than used as a live key.Null or blank text is never cached and is always delegated
+ * to the original matcher. [EmptySpeedSearchMatcher] is returned unwrapped, as it always returns [MatchResult.NoMatch]
+ * and nas nothing worth caching.
+ *
+ * This is useful when the same matcher is applied repeatedly over a stable set of items, e.g., when re-filtering a list
+ * on every recomposition.
+ *
+ * @return A caching wrapper around this matcher, or this matcher itself if it is [EmptySpeedSearchMatcher].
+ */
+public fun SpeedSearchMatcher.cached(): SpeedSearchMatcher =
+    this as? EmptySpeedSearchMatcher
+        ?: object : SpeedSearchMatcher {
+            private val cache = LRUCache<String, MatchResult>(100)
+
+            override fun matches(text: String?): MatchResult =
+                if (text.isNullOrBlank()) {
+                    this@cached.matches(text)
+                } else {
+                    cache.getOrPut(text) { this@cached.matches(text) }
+                }
+        }
+
+private class LRUCache<K : Any, V : Any>(private val capacity: Int) : LinkedHashMap<K, V>(capacity, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean = size > capacity
 }
 
 /**
@@ -180,7 +219,9 @@ public enum class MatchingCaseSensitivity {
 @InternalJewelApi
 @ApiStatus.Internal
 public object EmptySpeedSearchMatcher : SpeedSearchMatcher {
-    override fun matches(text: String?): SpeedSearchMatcher.MatchResult = SpeedSearchMatcher.MatchResult.NoMatch
+    override fun matches(text: String?): MatchResult = matches(text as? CharSequence)
+
+    override fun matches(text: CharSequence?): MatchResult = MatchResult.NoMatch
 }
 
 /**
@@ -192,16 +233,15 @@ public object EmptySpeedSearchMatcher : SpeedSearchMatcher {
  * Example:
  * ```kotlin
  * val matcher = SpeedSearchMatcher.patternMatcher("foo")
- * matcher.doesMatch("foobar") // true
- * matcher.doesMatch("baz") // false
+ * matcher.matches("foobar") // true
+ * matcher.matches("baz") // false
  * ```
  *
- * @param text The text to check for matches. If null, returns false.
+ * @param matcher The [SpeedSearchMatcher] to use for matching.
  * @return `true` if the text matches the pattern, `false` otherwise.
  * @see SpeedSearchMatcher.matches for the underlying match result with ranges
  */
-public fun CharSequence.matches(matcher: SpeedSearchMatcher): Boolean =
-    matcher.matches(this) != SpeedSearchMatcher.MatchResult.NoMatch
+public fun CharSequence.matches(matcher: SpeedSearchMatcher): Boolean = matcher.matches(this) != MatchResult.NoMatch
 
 /**
  * Filters an iterable collection based on whether items match the given [SpeedSearchMatcher].
@@ -255,6 +295,7 @@ public fun <T> Iterable<T>.filter(
  * // Returns: ["React"]
  * ```
  *
+ * @param T the type of items in the collection, constrained to [CharSequence].
  * @param matcher The [SpeedSearchMatcher] to use for filtering.
  * @return A list containing only the strings that match the search pattern.
  * @see filter for filtering collections of other types

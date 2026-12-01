@@ -5,6 +5,7 @@ import com.google.common.base.Ascii
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.platform.eel.EelDescriptor
+import com.intellij.platform.eel.EelOsFamily
 import com.intellij.platform.eel.ExecuteProcessException
 import com.intellij.platform.eel.isPosix
 import com.intellij.platform.eel.provider.utils.EelProcessExecutionResult
@@ -16,7 +17,6 @@ import com.intellij.platform.ijent.IjentChildPtyProcessAdapter
 import com.intellij.terminal.pty.PtyProcessTtyConnector
 import com.intellij.util.io.awaitExit
 import com.jediterm.core.util.TermSize
-import com.pty4j.PtyProcess
 import com.pty4j.unix.UnixPtyProcess
 import com.pty4j.windows.conpty.WinConPtyProcess
 import kotlinx.coroutines.Dispatchers
@@ -40,7 +40,7 @@ class LocalTerminalTtyConnector internal constructor(
   private val shellProcessHolder: ShellProcessHolder,
   charset: Charset,
 ) : PtyProcessTtyConnector(shellProcessHolder.ptyProcess, charset) {
-  private val ptyProcess: PtyProcess = shellProcessHolder.ptyProcess
+  private val ptyProcess: Process = shellProcessHolder.ptyProcess
 
   val eelDescriptor: EelDescriptor
     get() = shellProcessHolder.descriptor
@@ -51,6 +51,17 @@ class LocalTerminalTtyConnector internal constructor(
       eelApi = shellProcessHolder.eelApi,
       ptyProcess = ptyProcess
     )
+
+  /**
+   * Indicates whether the underlying process is Windows ConPTY (either local or remote).
+   * It just compares the OS family because on Windows we use only ConPTY.
+   * WSL processes are started via IJent, so they have [EelOsFamily.Posix].
+   *
+   * `ptyProcess is WinConPtyProcess` check will work only for local process, so prefer using [isWinConPty].
+   */
+  fun isWinConPty(): Boolean {
+    return eelDescriptor.osFamily == EelOsFamily.Windows
+  }
 
   private val closingActivitiesStarted = AtomicBoolean(false)
 
@@ -93,7 +104,7 @@ class LocalTerminalTtyConnector internal constructor(
 
     when {
       ptyProcess is UnixPtyProcess -> {
-        terminateLocalPosixProcess(ptyProcess)
+        terminateLocalPosixProcess(shellEelProcess, ptyProcess)
       }
       ptyProcess is IjentChildPtyProcessAdapter && shellProcessHolder.isPosix -> {
         terminateRemotePosixProcess(shellEelProcess)
@@ -107,11 +118,17 @@ class LocalTerminalTtyConnector internal constructor(
     }
   }
 
-  private suspend fun terminateLocalPosixProcess(process: UnixPtyProcess) {
-    process.hangup()
-    if (process.awaitExit(1.seconds) == null) {
-      LOG.info("Terminal hasn't been terminated by SIGHUP, performing default termination")
-      process.destroy()
+  private suspend fun terminateLocalPosixProcess(process: ShellEelProcess, ptyProcess: UnixPtyProcess) {
+    LOG.debug { "Sending SIGHUP to ${processInfo(process)}" }
+
+    ptyProcess.hangup()
+    if (ptyProcess.awaitExit(1.seconds) == null) {
+      LOG.info("${processInfo(process)} hasn't been terminated by SIGHUP, performing default termination (SIGTERM)")
+      ptyProcess.destroy()
+      if (ptyProcess.awaitExit(1.seconds) == null) {
+        LOG.warn("${processInfo(process)} hasn't been terminated by SIGTERM, performing forceful termination (SIGKILL!!!)")
+        ptyProcess.destroyForcibly()
+      }
     }
   }
 
@@ -138,7 +155,7 @@ class LocalTerminalTtyConnector internal constructor(
         killProcess.awaitProcessResult()
       }
       if (ptyProcess.isAlive) {
-        LOG.info("${processInfo(process)} hasn't been terminated by SIGHUP, performing forceful termination. " +
+        LOG.warn("${processInfo(process)} hasn't been terminated by SIGHUP, performing forceful termination (SIGKILL!!!)\n" +
                  "\"kill -HUP $shellPid\" => ${killProcessResult?.stringify()}")
         ptyProcess.destroyForcibly()
       }
@@ -163,7 +180,7 @@ class LocalTerminalTtyConnector internal constructor(
         outputStream.flush()
       }
       catch (e: IOException) {
-        LOG.info("Failed to send Ctrl+C to ${ptyProcess.javaClass.getSimpleName()}, alive:${ptyProcess.isAlive}", e)
+        LOG.warn("Failed to send Ctrl+C to ${ptyProcess.javaClass.getSimpleName()}, alive:${ptyProcess.isAlive}", e)
       }
     }
   }

@@ -11,8 +11,11 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.wm.WindowManager
 import com.intellij.openapi.wm.impl.ProjectFrameHelper
+import com.intellij.openapi.wm.impl.closeAndDisposeProject
+import com.intellij.openapi.wm.impl.opensWelcomeScreenProjectAfterClose
 import com.intellij.openapi.wm.impl.welcomeScreen.WelcomeFrame
 import com.intellij.ui.ComponentUtil
+import org.jetbrains.annotations.ApiStatus
 
 /**
  * @author Konstantin Bulenkov
@@ -21,26 +24,55 @@ abstract class CloseProjectsActionBase : DumbAwareAction(), ActionRemoteBehavior
   init {
     templatePresentation.isApplicationScope = true
   }
-
   override fun actionPerformed(e: AnActionEvent) {
     val currentProject = getProjectEvenIfNotInitialized(e) ?: return
-    ProjectManager.getInstance().openProjects
-      .filter { canClose(it, currentProject) }
-      .forEach {
-        // ensure that last closed project frame bounds will be used as newly created project frame bounds
-        // (if will be no another focused opened project)
-        WindowManager.getInstance().updateDefaultFrameInfoOnProjectClose(it)
-        WriteIntentReadAction.run {
-          ProjectManager.getInstance().closeAndDispose(it)
-        }
 
-        // RecentProjectsManager cannot distinguish close as part of exit (no need to remove project),
-        // and close as explicit user initiated action (need to remove project), because reason is not provided to `projectClosed` event.
-        RecentProjectsManager.getInstance().updateLastProjectPath()
+    // This needs to be called early because once the current project is disposed we lose the ability to check on things like
+    // ProjectFrameCapability
+    val shouldReopenWelcomeFrameAfterClose = shouldReopenWelcomeFrameAfterClose(currentProject)
+
+    val openProjects = ProjectManager.getInstance().openProjects
+    val projectsToClose = openProjects.filter { canClose(it, currentProject) }
+
+    // the welcome screen project opens in the frame of the current project when no project stays open
+    val keepCurrentProjectFrame = shouldReopenWelcomeFrameAfterClose
+                                  && projectsToClose.size == openProjects.size
+                                  && opensWelcomeScreenProjectAfterClose(currentProject)
+
+    var allOtherProjectsClosed = true
+    for (project in projectsToClose) {
+      if (project !== currentProject && !closeProject(project, keepFrame = false)) {
+        allOtherProjectsClosed = false
       }
+    }
+    if (currentProject in projectsToClose) {
+      closeProject(currentProject, keepFrame = keepCurrentProjectFrame && allOtherProjectsClosed)
+    }
 
-    showWelcomeFrameIfNeeded()
+    if (shouldReopenWelcomeFrameAfterClose) {
+      showWelcomeFrameIfNeeded()
+    }
   }
+
+  /**
+   * @return `true` when [project] has closed, or `false` when a listener vetoed the close.
+   */
+  private fun closeProject(project: Project, keepFrame: Boolean): Boolean {
+    // ensure that last closed project frame bounds will be used as newly created project frame bounds
+    // (if will be no another focused opened project)
+    WindowManager.getInstance().updateDefaultFrameInfoOnProjectClose(project)
+    val closed = WriteIntentReadAction.compute<Boolean> {
+      closeAndDisposeProject(project, keepFrame)
+    }
+
+    // RecentProjectsManager cannot distinguish close as part of exit (no need to remove project),
+    // and close as explicit user initiated action (need to remove project), because reason is not provided to `projectClosed` event.
+    RecentProjectsManager.getInstance().updateLastProjectPath()
+    return closed
+  }
+
+  @ApiStatus.Internal
+  protected open fun shouldReopenWelcomeFrameAfterClose(project: Project): Boolean = true
 
   protected open fun showWelcomeFrameIfNeeded() {
     WelcomeFrame.showIfNoProjectOpened()

@@ -35,13 +35,13 @@ import com.jetbrains.python.psi.PySetLiteralExpression
 import com.jetbrains.python.psi.PyTargetExpression
 import com.jetbrains.python.psi.PyTupleExpression
 import com.jetbrains.python.psi.PyUtil
-import com.jetbrains.python.psi.impl.PyBuiltinCache.Companion.getInstance
+import com.jetbrains.python.psi.impl.PyBuiltinCache
 import com.jetbrains.python.psi.impl.PyEvaluator
 import com.jetbrains.python.psi.impl.PyPsiUtils
 import com.jetbrains.python.psi.resolve.PyResolveContext
 import com.jetbrains.python.psi.types.PyClassType
 import com.jetbrains.python.psi.types.PyInstantiableType
-import com.jetbrains.python.psi.types.PyIntersectionType.Companion.intersection
+import com.jetbrains.python.psi.types.PyIntersectionType.Companion.intersectionOrTop
 import com.jetbrains.python.psi.types.PyLiteralType
 import com.jetbrains.python.psi.types.PyLiteralType.Companion.isNone
 import com.jetbrains.python.psi.types.PyNeverType
@@ -107,7 +107,7 @@ class PyTypeAssertionEvaluator(private var myPositive: Boolean) : PyRecursiveEle
       // TODO: we can actually check if the class defines __bool__ or __len__, and use it to exclude the type
       // we could not suggest `None` because it could be a reference to an empty collection
       // so we could push only non-`None` assertions
-      pushAssertion(node, !myPositive) { getInstance(node).noneType }
+      pushAssertion(node, !myPositive) { PyBuiltinCache.getInstance(node).noneType }
     }
   }
 
@@ -151,18 +151,55 @@ class PyTypeAssertionEvaluator(private var myPositive: Boolean) : PyRecursiveEle
     }
 
     if (isNone(lhs)) {
-      pushAssertion(rhs, myPositive) { getInstance(rhs).noneType }
+      pushAssertion(rhs, myPositive) { PyBuiltinCache.getInstance(rhs).noneType }
       return
     }
 
     if (isNone(rhs)) {
-      pushAssertion(lhs, myPositive) { getInstance(lhs).noneType }
+      pushAssertion(lhs, myPositive) { PyBuiltinCache.getInstance(lhs).noneType }
       return
     }
+
+    // narrow `x` itself on `type(x) is C` / `x.__class__ is C` (and the symmetric operand order).
+    val lhsClassSubject = getRuntimeClassSubject(lhs)
+    if (lhsClassSubject != null) {
+      pushRuntimeClassAssertion(lhsClassSubject, rhs)
+      return
+    }
+    val rhsClassSubject = getRuntimeClassSubject(rhs)
+    if (rhsClassSubject != null) {
+      pushRuntimeClassAssertion(rhsClassSubject, lhs)
+      return
+    }
+
     val positive = myPositive
     pushAssertion(lhs, myPositive) { context ->
       val type: PyType? = getLiteralType(rhs, context)
       if (positive || type is PyLiteralType) type else null
+    }
+  }
+
+  /**
+   * If [expr] denotes the runtime class of a value — `type(x)` or `x.__class__` — returns that value (`x`).
+   * Comparing such an expression against a class object lets us narrow the value itself (PY-87917).
+   */
+  private fun getRuntimeClassSubject(expr: PyExpression): PyExpression? {
+    if (expr is PyCallExpression && expr.isCalleeText(PyNames.TYPE)) {
+      val args = expr.arguments
+      if (args.size == 1) return args[0]
+    }
+    if (expr is PyReferenceExpression && expr.isQualified && PyNames.__CLASS__ == expr.referencedName) {
+      return expr.qualifier
+    }
+    return null
+  }
+
+  private fun pushRuntimeClassAssertion(subject: PyExpression, classExpr: PyExpression) {
+    val positive = myPositive
+    pushAssertion(subject, myPositive) { context ->
+      // Only the positive edge is sound: `type(x) is not C` still permits subclasses of `C`,
+      // so nothing useful can be excluded from `x` on the negative edge.
+      if (positive) classObjectToInstanceType(context.getType(classExpr)) else null
     }
   }
 
@@ -172,14 +209,14 @@ class PyTypeAssertionEvaluator(private var myPositive: Boolean) : PyRecursiveEle
       pushAssertion(lhs, myPositive) { context ->
         val elements = rhs.elements
         val types: MutableList<PyType?> = ArrayList(elements.size)
-        val noneType = getInstance(rhs).noneType
+        val noneType = PyBuiltinCache.getInstance(rhs).noneType
         for (element in elements) {
           val type: PyType? = if (isNone(element)) noneType else getLiteralType(element, context)
           if (type != null && (positive || type === noneType || type is PyLiteralType)) {
             types.add(type)
           }
         }
-        PyUnionType.union(types)
+        if (types.isEmpty()) null else PyUnionType.unionOrUnknown(types)
       }
     }
   }
@@ -272,13 +309,7 @@ class PyTypeAssertionEvaluator(private var myPositive: Boolean) : PyRecursiveEle
   companion object {
     private fun isSafeForNegativeAssertion(expression: PyExpression, context: TypeEvalContext): Boolean {
       val elements: MutableList<PyExpression> = expandClassInfoExpressions(expression)
-      if (elements.isEmpty()) return false
-      for (element in elements) {
-        if (!isSafeClassInfoReference(element, context)) {
-          return false
-        }
-      }
-      return true
+      return elements.isNotEmpty() && elements.all { isSafeClassInfoReference(it, context) }
     }
 
     @ApiStatus.Internal
@@ -316,6 +347,22 @@ class PyTypeAssertionEvaluator(private var myPositive: Boolean) : PyRecursiveEle
       return false
     }
 
+    /**
+     * Converts a class-object type (`type` of some class) into the corresponding instance type, mapping over unions.
+     * Returns `null` if [type] is not a class object (e.g. an instance type such as `None`),
+     * so that comparisons like `x.__class__ is None` do not narrow `x`.
+     */
+    private fun classObjectToInstanceType(type: PyType?): PyType? {
+      return when (type) {
+        is PyUnionType -> {
+          val members = type.members.map { classObjectToInstanceType(it) }
+          if (members.any { it == null }) null else PyUnionType.unionOrUnknown(members)
+        }
+        is PyInstantiableType<*> -> if (type.isDefinition) type.toInstance() else null
+        else -> null
+      }
+    }
+
     private fun getLiteralType(element: PyExpression, context: TypeEvalContext): PyType? {
       var type = PyLiteralType.getLiteralType(element, context)
       if (type == null) {
@@ -351,7 +398,7 @@ class PyTypeAssertionEvaluator(private var myPositive: Boolean) : PyRecursiveEle
           }
 
         val types = initialSubtypes + suggestedSubtypes
-        return Ref(if (types.isEmpty()) intersect(initial, suggested, context) else PyUnionType.union(types))
+        return Ref(if (types.isEmpty()) intersect(initial, suggested, context) else PyUnionType.unionOrUnknown(types))
       }
       else {
         if (initial is PyUnionType) {
@@ -384,7 +431,7 @@ class PyTypeAssertionEvaluator(private var myPositive: Boolean) : PyRecursiveEle
       if ((forceStrictNarrow || isStrictNarrowingAllowed) && members.isEmpty()) {
         return PyNeverType.NEVER
       }
-      return PyUnionType.union(members)
+      return PyUnionType.unionOrUnknown(members)
     }
 
     val isStrictNarrowingAllowed: Boolean
@@ -399,6 +446,7 @@ class PyTypeAssertionEvaluator(private var myPositive: Boolean) : PyRecursiveEle
 
       if ((type1 !is PyLiteralType) &&
           type1 is PyClassType &&
+          !type1.isDefinition &&
           PyStdlibTypeProvider.isCustomEnum(type1.pyClass, context)
       ) {
         if (type1.pyClass.getAncestorClasses(context)
@@ -413,7 +461,7 @@ class PyTypeAssertionEvaluator(private var myPositive: Boolean) : PyRecursiveEle
         if (filteredEnumMembers.isEmpty()) {
           return Ref(PyNeverType.NEVER)
         }
-        val type = if (enumMembers.size == filteredEnumMembers.size) type1 else PyUnionType.union(filteredEnumMembers)
+        val type = if (enumMembers.size == filteredEnumMembers.size) type1 else PyUnionType.unionOrUnknown(filteredEnumMembers)
         return Ref(type)
       }
       return null
@@ -450,7 +498,7 @@ class PyTypeAssertionEvaluator(private var myPositive: Boolean) : PyRecursiveEle
             return PyNeverType.NEVER
           }
         }
-        return intersection(initial, suggested)
+        return intersectionOrTop(initial, suggested)
       }
 
       if (initial is PyUnionType && initial.members.size <= 5) {
@@ -462,7 +510,7 @@ class PyTypeAssertionEvaluator(private var myPositive: Boolean) : PyRecursiveEle
       if (isLiteralOrNoneType(initial) || isLiteralOrNoneType(suggested)) {
         return PyNeverType.NEVER
       }
-      return intersection(initial, suggested)
+      return intersectionOrTop(initial, suggested)
     }
 
     private fun match(expected: PyType?, actual: PyType?, context: TypeEvalContext): Boolean {
@@ -503,7 +551,7 @@ class PyTypeAssertionEvaluator(private var myPositive: Boolean) : PyRecursiveEle
           }
         }
 
-        return PyUnionType.union(members)
+        return PyUnionType.unionOrUnknown(members)
       }
       else if (typeElementNoParens is PyBinaryExpression && typeElementNoParens.operator === PyTokenTypes.OR) {
         val typeFromTypingProvider = getType(typeElementNoParens, context)

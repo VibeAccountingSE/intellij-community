@@ -1,6 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.intellij.plugins.markdown.lang.references.backtick
 
+import com.intellij.find.findUsages.TextOccurrenceReference
 import com.intellij.navigation.ChooseByNameContributor
 import com.intellij.navigation.ChooseByNameContributorEx
 import com.intellij.navigation.NavigationItem
@@ -12,6 +13,7 @@ import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.util.registry.Registry
+import com.intellij.psi.ElementManipulators
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiElementResolveResult
 import com.intellij.psi.PsiNamedElement
@@ -23,7 +25,7 @@ import com.intellij.util.indexing.FindSymbolParameters
 import org.intellij.plugins.markdown.lang.psi.impl.MarkdownCodeSpan
 
 class BacktickReference(element: MarkdownCodeSpan, range: TextRange) :
-  PsiPolyVariantReferenceBase<MarkdownCodeSpan>(element, range, true) {
+  PsiPolyVariantReferenceBase<MarkdownCodeSpan>(element, range, true), TextOccurrenceReference {
 
   private object Resolver : ResolveCache.PolyVariantResolver<BacktickReference> {
     override fun resolve(ref: BacktickReference, incompleteCode: Boolean): Array<ResolveResult> {
@@ -33,7 +35,7 @@ class BacktickReference(element: MarkdownCodeSpan, range: TextRange) :
 
   override fun isReferenceTo(element: PsiElement): Boolean {
     val name = canonicalText
-    if (!shouldSearchInSymbols(name)) {
+    if (!shouldSearchInSymbols(name) || !shouldSearchInClasses(name)) {
       return super.isReferenceTo(element)
     }
 
@@ -53,6 +55,18 @@ class BacktickReference(element: MarkdownCodeSpan, range: TextRange) :
     return ResolveCache.getInstance(file.project).resolveWithCaching(this, Resolver, true, incompleteCode, file)
   }
 
+  override fun handleElementRename(newElementName: String): PsiElement {
+    val contentRange = element.getContentRange() ?: return element
+    if (rangeInElement == contentRange) return super.handleElementRename(newElementName)
+
+    val content = contentRange.substring(element.text)
+    val relativeRange = rangeInElement.shiftLeft(contentRange.startOffset)
+    return ElementManipulators.handleContentChange(
+      element,
+      content.replaceRange(relativeRange.startOffset, relativeRange.endOffset, newElementName),
+    )
+  }
+
   private fun tryResolve(): Array<ResolveResult> {
     val name = canonicalText
     val navigationItems = mutableListOf<NavigationItem>()
@@ -60,7 +74,9 @@ class BacktickReference(element: MarkdownCodeSpan, range: TextRange) :
     if (isFile()) {
       resolveWithContributor(name, name, element.project, ChooseByNameContributorEx.FILE_EP_NAME, navigationItems)
     } else {
-      resolveWithContributor(name, name, element.project, ChooseByNameContributorEx.CLASS_EP_NAME, navigationItems)
+      if (shouldSearchInClasses(name)) {
+        resolveWithContributor(name, name, element.project, ChooseByNameContributorEx.CLASS_EP_NAME, navigationItems)
+      }
       if (shouldSearchInSymbols(name)) {
         resolveWithContributor(name, name, element.project, ChooseByNameContributorEx.SYMBOL_EP_NAME, navigationItems)
       }
@@ -81,7 +97,7 @@ class BacktickReference(element: MarkdownCodeSpan, range: TextRange) :
     pattern: String,
     project: Project,
     contributors: ExtensionPointName<ChooseByNameContributor>,
-    items: MutableList<NavigationItem>,
+    items: MutableList<NavigationItem>
   ) {
     if (items.size > MAX_RESOLVED_ITEMS) return
     for (contributor in DumbService.getInstance(project).filterByDumbAwareness(contributors.extensionList)) {
@@ -92,18 +108,20 @@ class BacktickReference(element: MarkdownCodeSpan, range: TextRange) :
             items.add(item)
             items.size <= MAX_RESOLVED_ITEMS
           },
-          FindSymbolParameters.wrap(pattern, project, true)
+          FindSymbolParameters.wrap(pattern, project, false)
         )
       }
       else {
-        items.addAll(contributor.getItemsByName(name, pattern, project, true))
+        items.addAll(contributor.getItemsByName(name, pattern, project, false))
       }
       if (items.size > MAX_RESOLVED_ITEMS) break
     }
   }
 
   private fun shouldSearchInSymbols(elementName: String): Boolean =
-    elementName.length >= Registry.intValue("markdown.backtick.reference.symbol.length") || NameUtil.nameToWordList(elementName).size > 1
+    elementName.length >= Registry.intValue("markdown.backtick.reference.symbol.length") && NameUtil.nameToWordList(elementName).size > 1
+
+  private fun shouldSearchInClasses(elementName: String): Boolean = elementName.length > 2
 
   private fun isFile(): Boolean {
     val filetype = FileTypeRegistry.getInstance().getFileTypeByFileName(canonicalText)
@@ -120,6 +138,6 @@ class BacktickReference(element: MarkdownCodeSpan, range: TextRange) :
   }
 
   private companion object {
-    private const val MAX_RESOLVED_ITEMS = 100
+    private const val MAX_RESOLVED_ITEMS = 5
   }
 }

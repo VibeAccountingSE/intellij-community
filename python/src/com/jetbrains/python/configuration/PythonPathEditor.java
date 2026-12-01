@@ -18,7 +18,7 @@ import com.intellij.openapi.util.NlsContexts;
 import com.intellij.openapi.util.NlsSafe;
 import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.vfs.JarFileSystem;
-import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.ui.ListUtil;
 import com.intellij.ui.ToolbarDecorator;
@@ -43,6 +43,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 @ApiStatus.Internal
@@ -209,9 +210,8 @@ class PythonPathEditor extends SdkPathEditor {
 
     private @NotNull SdkAdditionalData collectSdkAdditionalData(@NotNull SdkModificator sdkModificator) {
       PythonSdkAdditionalData data = (PythonSdkAdditionalData)sdkModificator.getSdkAdditionalData();
-      if (data == null) {
-        data = new PythonSdkAdditionalData();
-      }
+      // We can't have sdk without additional data in python
+      Objects.requireNonNull(data);
       data.setAddedPathsFromVirtualFiles(myAdded);
       data.setExcludedPathsFromVirtualFiles(myExcluded);
       return data;
@@ -275,7 +275,7 @@ class PythonPathEditor extends SdkPathEditor {
 
     private static boolean isStubPath(@NotNull VirtualFile file) {
       final String path = PythonSdkUtil.getSkeletonsRootPath(PathManager.getSystemPath());
-      final VirtualFile skeletonRoot = LocalFileSystem.getInstance().findFileByPath(path);
+      final VirtualFile skeletonRoot = StandardFileSystems.local().findFileByPath(path);
       if (skeletonRoot != null && file.getPath().startsWith(skeletonRoot.getPath())) {
         return true;
       }

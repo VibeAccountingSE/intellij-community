@@ -4,6 +4,7 @@ package com.intellij.internal.statistic.eventLog.events
 import com.intellij.ide.plugins.IdeaPluginDescriptor
 import com.intellij.internal.statistic.StructuredIdeActivity
 import com.intellij.internal.statistic.eventLog.FeatureUsageData
+import com.intellij.internal.statistic.eventLog.agents.AgentTelemetryFusValues
 import com.intellij.internal.statistic.eventLog.validator.rules.impl.CustomValidationRule
 import com.intellij.internal.statistic.service.fus.collectors.FeatureUsageCollectorExtension
 import com.intellij.internal.statistic.utils.PluginInfo
@@ -51,6 +52,42 @@ object EventFields {
   }
 
   /**
+   * Creates a field validated by a global regexp rule, with an optional default value rule.
+   * You can find existing regexp rules in the "APM/metadata" repository /global/rules.json.
+   *
+   * @param name name of the field
+   * @param regexpRef reference to global regexp rule, e.g. "integer" for "{regexp#integer}"
+   * @param description optional description of the field
+   * @param defaultValue optional default value applied when the field is missing or invalid
+   */
+  @JvmStatic
+  @JvmOverloads
+  fun StringValidatedByRegexpReferenceWithDefault(
+    @NonNls name: String,
+    @NonNls regexpRef: String,
+    @NonNls description: String? = null,
+    @NonNls defaultValue: String? = null,
+  ): StringEventField =
+    StringEventField.ValidatedByRegexpRefWithDefault(name, regexpRef, description, defaultValue)
+
+  /**
+   * Creates a field for an LLM model name, validated by the global "llm_model" regexp rule.
+   * A value that fails the rule is reported as [defaultValue].
+   *
+   * @param name name of the field
+   * @param description optional description of the field
+   * @param defaultValue value reported when the field is missing or invalid, "unknown" by default; `null` disables the default value rule
+   */
+  @JvmStatic
+  @JvmOverloads
+  fun LLMModelField(
+    @NonNls @EventFieldName name: String,
+    @NonNls description: String? = null,
+    @NonNls defaultValue: String? = AgentTelemetryFusValues.UNKNOWN,
+  ): StringEventField =
+    StringValidatedByRegexpReferenceWithDefault(name, AgentTelemetryFusValues.MODEL_REGEXP_REF, description, defaultValue)
+
+  /**
    * Creates a field that will be validated by global enum rule.
    * You can find existing enum rules in the "APM/metadata" repository /global/rules.json.
    *
@@ -90,6 +127,24 @@ object EventFields {
   inline fun <reified T : CustomValidationRule> StringValidatedByCustomRule(@NonNls name: String,
                                                                             @NonNls description: String? = null): StringEventField =
     StringValidatedByCustomRule(name, T::class.java, description)
+
+  /**
+   * Creates a field validated by a custom validation rule, with optional required and default value rules.
+   * @param name name of the field
+   * @param customValidationRule class of the custom validation rule
+   * @param description optional description of the field
+   * @param required whether the field is required
+   * @param defaultValue optional default value applied when the field is missing or invalid
+   */
+  @JvmStatic
+  fun StringValidatedByCustomRule(
+    @NonNls @EventFieldName name: String,
+    customValidationRule: Class<out CustomValidationRule>,
+    @NonNls description: String? = null,
+    required: Boolean? = null,
+    @NonNls defaultValue: String? = null,
+  ): StringEventField =
+    StringEventField.ValidatedByCustomValidationRuleExtended(name, customValidationRule, description, required, defaultValue)
 
   @JvmStatic
   @JvmOverloads
@@ -377,6 +432,24 @@ object EventFields {
     StringListValidatedByCustomRule(name, T::class.java, description)
 
   /**
+   * Creates a list field validated by a custom validation rule, with optional required and default value rules.
+   * @param name name of the field
+   * @param customValidationRule class of the custom validation rule
+   * @param description optional description of the field
+   * @param required whether the field is required
+   * @param defaultValue optional default value applied when the field is missing or invalid
+   */
+  @JvmStatic
+  fun StringListValidatedByCustomRule(
+    @NonNls @EventFieldName name: String,
+    customValidationRule: Class<out CustomValidationRule>,
+    @NonNls description: String? = null,
+    required: Boolean? = null,
+    @NonNls defaultValue: String? = null,
+  ): StringListEventField =
+    StringListEventField.ValidatedByCustomValidationRuleExtended(name, customValidationRule, description, required, defaultValue)
+
+  /**
    * Creates a field for a list, each element of which will be validated by global enum rule
    * @param name  name of the field
    * @param enumRef reference to global enum, e.g "os" for "{enum#os}"
@@ -409,6 +482,24 @@ object EventFields {
   fun StringList(@NonNls @EventFieldName name: String, allowedValues: List<String>): StringListEventField =
     StringList(name, allowedValues, null)
 
+  /**
+   * Creates a list field that allows only a specific list of values,
+   * with optional required and default value rules.
+   * @param name name of the field
+   * @param allowedValues list of allowed values, e.g [ "bool", "int", "float"]
+   * @param description optional description of the field
+   * @param required whether the field is required
+   * @param defaultValue optional default value applied when the field is missing or invalid
+   */
+  @JvmStatic
+  fun StringList(
+    @NonNls @EventFieldName name: String,
+    allowedValues: List<String>,
+    @NonNls description: String? = null,
+    required: Boolean? = null,
+    defaultValue: String? = null,
+  ): StringListEventField =
+    StringListEventField.ValidatedByAllowedValuesExtended(name, allowedValues, description, required, defaultValue)
 
   @JvmStatic
   @JvmOverloads
@@ -806,6 +897,16 @@ object EventFields {
 
   @JvmField
   val Dumb: BooleanEventField = Boolean("dumb")
+
+  @JvmField
+  val Projectless: BooleanEventField = Boolean("projectless")
+
+  /**
+   * Field carrying a [JcpData] payload delivered only to external (JCP) statistics listeners.
+   * The payload is excluded from the events scheme and is never validated or sent to the FUS server.
+   */
+  @JvmField
+  val Jcp: JcpDataEventField = JcpDataEventField()
 
   @JvmStatic
   @JvmOverloads

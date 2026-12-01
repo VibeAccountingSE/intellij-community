@@ -3,20 +3,23 @@ package com.jetbrains.python.sdk.add.v2.uv
 
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.observable.properties.ObservableProperty
-import com.intellij.openapi.projectRoots.Sdk
-import com.intellij.python.uv.common.UV_UI_INFO
+import com.intellij.openapi.ui.validation.DialogValidationRequestor
+import com.intellij.python.community.impl.uv.common.UV_UI_INFO
+import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.ui.dsl.builder.Panel
 import com.jetbrains.python.PyBundle
 import com.jetbrains.python.errorProcessing.PyResult
 import com.jetbrains.python.sdk.ModuleOrProject
+import com.jetbrains.python.sdk.workingDirectory
 import com.jetbrains.python.sdk.add.v2.CustomExistingEnvironmentSelector
 import com.jetbrains.python.sdk.add.v2.DetectedSelectableInterpreter
 import com.jetbrains.python.sdk.add.v2.PathHolder
 import com.jetbrains.python.sdk.add.v2.PythonMutableTargetAddInterpreterModel
 import com.jetbrains.python.sdk.add.v2.ToolValidator
 import com.jetbrains.python.sdk.add.v2.ValidatedPath
-import com.jetbrains.python.sdk.add.v2.savePathForEelOnly
-import com.jetbrains.python.sdk.baseDir
-import com.jetbrains.python.sdk.uv.impl.setUvExecutableLocal
+import com.intellij.python.uv.backend.UvPyTool
+import com.jetbrains.python.sdk.add.v2.pathHolder
+import com.jetbrains.python.sdk.uv.initUvProjectIfNeeded
 import com.jetbrains.python.sdk.uv.setupExistingEnvAndSdk
 import com.jetbrains.python.statistics.InterpreterType
 import com.jetbrains.python.uv.sdk.configuration.isUvEnv
@@ -29,27 +32,32 @@ internal class UvExistingEnvironmentSelector<P : PathHolder>(model: PythonMutabl
   override val toolState: ToolValidator<P> = model.uvViewModel.toolValidator
   override val toolExecutable: ObservableProperty<ValidatedPath.Executable<P>?> = model.uvViewModel.uvExecutable
   override val toolExecutablePersister: suspend (P) -> Unit = { pathHolder ->
-    savePathForEelOnly(pathHolder) { path -> setUvExecutableLocal(path) }
+    model.fileSystem.persistCustomToolPath(pathHolder, UvPyTool.getInstance())
   }
 
-  override suspend fun getOrCreateSdk(moduleOrProject: ModuleOrProject): PyResult<Sdk> {
+  override fun setupUI(panel: Panel, validationRequestor: DialogValidationRequestor) {
+    super.setupUI(panel, validationRequestor)
+    panel.uvProjectModeRow(model.uvViewModel).visibleIf(toolState.isValidationSuccessful)
+  }
+
+  override suspend fun getOrCreateSdk(moduleOrProject: ModuleOrProject): PyResult<PythonInterpreter> {
     val sdkHomePath = selectedEnv.get()?.homePath
     val selectedInterpreterPath =
       sdkHomePath ?: return PyResult.localizedError(PyBundle.message("python.sdk.provided.path.is.invalid", sdkHomePath))
 
-    val associatedModule = extractModule(moduleOrProject)
+    val workingDir = moduleOrProject.workingDirectory
+                     ?: return PyResult.localizedError(PyBundle.message("python.sdk.project.working.directory.not.found"))
 
-    val basePathString = associatedModule?.baseDir?.path
-                         ?: moduleOrProject.project.basePath
-                         ?: return PyResult.localizedError(PyBundle.message("python.sdk.provided.path.is.invalid", null))
-    val workingDir = Path.of(basePathString)
-
+    val uvPath = toolExecutable.get()!!.pathHolder.getOr { return it }
+    val mode = model.uvViewModel.mode
+    initUvProjectIfNeeded(uvPath, workingDir, model.fileSystem, mode).getOr { return it }
     return setupExistingEnvAndSdk(
+      moduleOrProject = moduleOrProject,
       pythonBinary = selectedInterpreterPath,
-      uvPath = toolExecutable.get()!!.pathHolder!!,
+      uvPath = uvPath,
       workingDir = workingDir,
       fileSystem = model.fileSystem,
-      usePip = false
+      mode = mode,
     )
   }
 
@@ -61,10 +69,4 @@ internal class UvExistingEnvironmentSelector<P : PathHolder>(model: PythonMutabl
       }
     }
   }
-
-  private fun extractModule(moduleOrProject: ModuleOrProject): Module? =
-    when (moduleOrProject) {
-      is ModuleOrProject.ModuleAndProject -> moduleOrProject.module
-      else -> null
-    }
 }

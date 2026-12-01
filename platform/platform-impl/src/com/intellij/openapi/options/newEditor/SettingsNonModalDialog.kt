@@ -9,10 +9,8 @@ import com.intellij.ide.plugins.PluginManagerConfigurable
 import com.intellij.ide.plugins.newui.EventHandler
 import com.intellij.internal.statistic.eventLog.getUiEventLogger
 import com.intellij.openapi.MnemonicHelper
-import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.DataSink
 import com.intellij.openapi.actionSystem.IdeActions
-import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.application.ApplicationBundle
 import com.intellij.openapi.application.ApplicationListener
 import com.intellij.openapi.application.ApplicationManager
@@ -50,6 +48,7 @@ import java.awt.AWTEvent
 import java.awt.BorderLayout
 import java.awt.EventQueue
 import java.awt.GridBagLayout
+import java.awt.Window
 import java.awt.event.ActionEvent
 import java.awt.event.WindowEvent
 import javax.swing.AbstractAction
@@ -85,7 +84,7 @@ import javax.swing.border.CompoundBorder
 @ApiStatus.Internal
 open class SettingsNonModalDialog @ApiStatus.Internal constructor(
   project: Project,
-  groups: List<ConfigurableGroup>,
+  private val groups: List<ConfigurableGroup>,
   configurable: Configurable?,
   filter: String?,
 ) : NonModalWindowWrapper(project, FLOAT_MODE_KEY, DIMENSION_KEY) {
@@ -110,10 +109,12 @@ open class SettingsNonModalDialog @ApiStatus.Internal constructor(
 
     /**
      * Returns the single app-wide settings window, creating it if necessary.
-     * - Same project: navigates to [configurable] / applies [filter]; returns the existing window.
-     * - Different project: prompts the user to save/discard, closes the current window, and creates
-     *   a new one. If the user canceled or apply failed, returns the existing window unchanged.
-     * - No existing window: creates a new one using [create] and returns it.
+     * - Same project: navigates to `configurable(existing groups)` / applies [filter]; returns the
+     *   existing window. [groups] is not called, so no configurable tree is built.
+     * - Different project or no window: calls [groups], and resolves the target in that tree.
+     *   For a different project it prompts the user to save/discard, closes the current window, and
+     *   creates a new one. If the user canceled or apply failed, returns the existing window unchanged.
+     *   With no existing window it creates one using [create].
      *
      * The caller must call [show] on the returned dialog.
      *
@@ -123,27 +124,65 @@ open class SettingsNonModalDialog @ApiStatus.Internal constructor(
     @JvmStatic
     fun getOrCreate(
       project: Project,
-      groups: List<ConfigurableGroup>,
-      configurable: Configurable?,
+      groups: () -> List<ConfigurableGroup>,
+      configurable: (List<ConfigurableGroup>) -> Configurable?,
       filter: String?,
       create: (Project, List<ConfigurableGroup>, Configurable?, String?) -> SettingsNonModalDialog = ::SettingsNonModalDialog,
     ): SettingsNonModalDialog {
       val existing = ourInstance
       if (existing != null && !existing.isDisposed) {
         if (existing.project == project) {
-          if (configurable != null) {
-            existing.editor.selectWithFilter(configurable, filter)
-          }
-          else {
-            filter?.let { existing.editor.setFilter(it) }
-          }
+          // the open window holds its own tree, so [groups] is never called here
+          existing.navigateTo(configurable(existing.groups), filter)
           return existing
         }
         else {
-          return existing.handleDifferentProject(project, groups, configurable, filter, create)
+          val newGroups = groups()
+          return existing.handleDifferentProject(project, newGroups, configurable(newGroups), filter, create)
         }
       }
-      return create(project, groups, configurable, filter).also { ourInstance = it }
+      val newGroups = groups()
+      return create(project, newGroups, configurable(newGroups), filter).also { ourInstance = it }
+    }
+
+    /**
+     * Navigates the open settings window of [project] to a configurable, and returns `true`.
+     * Returns `false` when no such window is open, so that the caller builds a tree only then.
+     *
+     * [configurable] receives the groups of the open window, because the tree selects a node by the
+     * [Configurable] instance. A configurable from another tree matches no node.
+     *
+     * This function calls [show] on the window itself.
+     */
+    @JvmStatic
+    fun navigateOpenDialog(
+      project: Project,
+      filter: String?,
+      configurable: (List<ConfigurableGroup>) -> Configurable?,
+    ): Boolean {
+      val existing = ourInstance ?: return false
+      if (existing.isDisposed || existing.project != project) {
+        return false
+      }
+      existing.navigateTo(configurable(existing.groups), filter)
+      existing.show()
+      return true
+    }
+
+    /**
+     * Returns `true` if [window] is the Settings window itself or is owned (directly or
+     * transitively) by the Settings window. Used by [SettingsPasteAction] to enable the
+     * `Settings.Paste` action in sub-dialogs opened from within Settings.
+     */
+    @JvmStatic
+    fun isSettingsWindow(window: Window?): Boolean {
+      val settingsWindow = ourInstance?.takeIf { !it.isDisposed }?.activeWindow ?: return false
+      var w = window
+      while (w != null) {
+        if (w === settingsWindow) return true
+        w = w.owner
+      }
+      return false
     }
   }
 
@@ -187,6 +226,7 @@ open class SettingsNonModalDialog @ApiStatus.Internal constructor(
 
   override fun onShown() {
     getUiEventLogger().logShowDialog(SettingsNonModalDialog::class.java)
+    SettingsDialogPerformanceTracker.finishDialogShown()
   }
 
   override fun onWindowDeactivated(): Unit = editor.recordWindowLeaveState()
@@ -211,17 +251,11 @@ open class SettingsNonModalDialog @ApiStatus.Internal constructor(
     EventHandler.getShortcuts(IdeActions.ACTION_FIND)?.let { shortcut ->
       SearchTextField.FindAction().registerCustomShortcutSet(shortcut, rootPane, frameDisposable)
     }
-    ActionManager.getInstance().getAction("\$Paste")?.shortcutSet?.let { shortcuts ->
-      val pasteAction = SettingsPasteAction()
-      ActionUtil.mergeFrom(pasteAction, "Settings.Paste")
-      pasteAction.registerCustomShortcutSet(shortcuts, rootPane, frameDisposable)
-    }
   }
 
   override fun uiDataSnapshot(sink: DataSink) {
     super.uiDataSnapshot(sink)
     sink.uiDataSnapshot(editor)
-    sink[IS_SETTINGS_CONTEXT] = true
   }
 
   override fun dispose() {
@@ -286,6 +320,7 @@ open class SettingsNonModalDialog @ApiStatus.Internal constructor(
         return promptUnsavedChangesOrCancel(ApplicationBundle.message("settings.close.application.unsaved.message", project.name))
       }
     }, frameDisposable)
+
   }
 
   // ── Unsaved-changes resolution ────────────────────────────────────────────────
@@ -342,6 +377,15 @@ open class SettingsNonModalDialog @ApiStatus.Internal constructor(
         UnsavedChangesResult.DISCARDED
       }
       else -> UnsavedChangesResult.CANCELED
+    }
+  }
+
+  private fun navigateTo(configurable: Configurable?, filter: String?) {
+    if (configurable != null) {
+      editor.selectWithFilter(configurable, filter)
+    }
+    else {
+      filter?.let { editor.setFilter(it) }
     }
   }
 

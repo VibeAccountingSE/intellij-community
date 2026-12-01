@@ -16,8 +16,10 @@ import com.intellij.platform.backend.workspace.WorkspaceModelChangeListener
 import com.intellij.platform.backend.workspace.WorkspaceModelTopics
 import com.intellij.platform.workspace.jps.entities.ContentRootEntity
 import com.intellij.platform.workspace.jps.entities.LibraryEntity
-import com.intellij.platform.workspace.jps.entities.ModuleEntity
+import com.intellij.platform.workspace.jps.entities.LibraryId
+import com.intellij.platform.workspace.jps.entities.ModuleId
 import com.intellij.platform.workspace.jps.entities.SdkEntity
+import com.intellij.platform.workspace.jps.entities.SdkId
 import com.intellij.platform.workspace.jps.entities.SourceRootEntity
 import com.intellij.platform.workspace.storage.EntityPointer
 import com.intellij.platform.workspace.storage.ImmutableEntityStorage
@@ -32,8 +34,11 @@ import org.jetbrains.annotations.ApiStatus
 
 internal class ProjectModelEntityContextProvider : CodeInsightContextProvider {
 
-  override fun getContexts(file: VirtualFile, project: Project): List<CodeInsightContext> {
-    if (project.isDefault) return emptyList()
+  override fun isOwnerOf(context: CodeInsightContext): Boolean =
+    context is ModuleContext || context is LibraryContext || context is SdkContext
+
+  override fun getContexts(file: VirtualFile, project: Project): List<CodeInsightContext>? {
+    if (project.isDefault) return null
 
     val workspaceFileIndex = WorkspaceFileIndexEx.getInstance(project)
 
@@ -47,15 +52,21 @@ internal class ProjectModelEntityContextProvider : CodeInsightContextProvider {
       includeExternalNonIndexableSets = false,
       includeCustomKindSets = false
     )
-    if (fileSets.isEmpty()) return emptyList()
+    if (fileSets.isEmpty()) return null
 
     val storage = WorkspaceModel.getInstance(project).currentSnapshot
+
+    // One file set needs no duplicate check, and most files have one.
+    if (fileSets.size == 1) {
+      val context = extractContext(fileSets.single(), storage, project) ?: return null
+      return listOf(context)
+    }
 
     val contexts = fileSets
       .mapNotNull { fileSet -> extractContext(fileSet, storage, project) }
       .distinct()
 
-    return contexts
+    return contexts.ifEmpty { null }
   }
 
   private fun extractContext(
@@ -79,21 +90,19 @@ internal class ProjectModelEntityContextProvider : CodeInsightContextProvider {
     val entity = entityPointer.resolve(storage) ?: return null
 
     if (entity is SourceRootEntity) {
-      val modulePointer = entity.contentRoot.module.createPointer<ModuleEntity>()
-      return ModuleContextImpl(modulePointer, project)
+      return ModuleContextImpl(entity.contentRoot.module.symbolicId, project)
     }
 
     if (entity is ContentRootEntity) {
-      val modulePointer = entity.module.createPointer<ModuleEntity>()
-      return ModuleContextImpl(modulePointer, project)
+      return ModuleContextImpl(entity.module.symbolicId, project)
     }
 
     if (entity is LibraryEntity) {
-      return LibraryContextImpl(entity.createPointer(), project)
+      return LibraryContextImpl(entity.symbolicId, project)
     }
 
     if (entity is SdkEntity) {
-      return SdkContextImpl(entity.createPointer(), project)
+      return SdkContextImpl(entity.symbolicId, project)
     }
 
     return null
@@ -117,68 +126,68 @@ internal class ProjectModelEntityContextProvider : CodeInsightContextProvider {
 
 @ApiStatus.Internal
 class ModuleContextImpl(
-  private val modulePointer: EntityPointer<ModuleEntity>,
+  private val moduleId: ModuleId,
   private val project: Project
 ) : ModuleContext {
   override fun getModule(): Module? {
     val storage = WorkspaceModel.getInstance(project).currentSnapshot
-    val entity = modulePointer.resolve(storage) ?: return null
+    val entity = storage.resolve(moduleId) ?: return null
     return entity.findModule(storage)
   }
 
   override fun equals(other: Any?): Boolean {
-    return modulePointer == (other as? ModuleContextImpl)?.modulePointer
+    return moduleId == (other as? ModuleContextImpl)?.moduleId
   }
 
   override fun hashCode(): Int {
-    return modulePointer.hashCode()
+    return moduleId.hashCode()
   }
 
-  override fun toString(): String = "ModuleContextImpl(modulePointer=$modulePointer, project=${project.name})"
+  override fun toString(): String = "ModuleContextImpl(moduleId=$moduleId, project=${project.name})"
 }
 
 @ApiStatus.Internal
 class LibraryContextImpl(
-  private val libraryPointer: EntityPointer<LibraryEntity>,
+  private val libraryId: LibraryId,
   private val project: Project,
 ) : LibraryContext {
 
   override fun getLibrary(): Library? {
     val storage = WorkspaceModel.getInstance(project).currentSnapshot
-    val entity = libraryPointer.resolve(storage) ?: return null
+    val entity = storage.resolve(libraryId) ?: return null
     return entity.findLibraryBridge(storage)
   }
 
   override fun equals(other: Any?): Boolean {
-    return libraryPointer == (other as? LibraryContextImpl)?.libraryPointer
+    return libraryId == (other as? LibraryContextImpl)?.libraryId
   }
 
   override fun hashCode(): Int {
-    return libraryPointer.hashCode()
+    return libraryId.hashCode()
   }
 
-  override fun toString(): String = "LibraryContextImpl(libraryPointer=$libraryPointer, project=${project.name})"
+  override fun toString(): String = "LibraryContextImpl(libraryId=$libraryId, project=${project.name})"
 }
 
 @ApiStatus.Internal
 class SdkContextImpl(
-  private val sdkPointer: EntityPointer<SdkEntity>,
+  private val sdkId: SdkId,
   private val project: Project,
 ) : SdkContext {
 
   override fun getSdk(): Sdk? {
     val storage = WorkspaceModel.getInstance(project).currentSnapshot
-    val entity = sdkPointer.resolve(storage) ?: return null
+    val entity = storage.resolve(sdkId) ?: return null
     return storage.findSdk(entity)
   }
 
   override fun equals(other: Any?): Boolean {
-    return sdkPointer == (other as? SdkContextImpl)?.sdkPointer
+    return sdkId == (other as? SdkContextImpl)?.sdkId
   }
 
   override fun hashCode(): Int {
-    return sdkPointer.hashCode()
+    return sdkId.hashCode()
   }
 
-  override fun toString(): String = "SdkContextImpl(sdkPointer=$sdkPointer, project=${project.name})"
+  override fun toString(): String = "SdkContextImpl(sdkId=$sdkId, project=${project.name})"
 }

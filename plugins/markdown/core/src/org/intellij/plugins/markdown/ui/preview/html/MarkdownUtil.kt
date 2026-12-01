@@ -10,37 +10,32 @@ import org.intellij.markdown.html.GeneratingProvider
 import org.intellij.markdown.html.HtmlGenerator
 import org.intellij.markdown.parser.LinkMap
 import org.intellij.plugins.markdown.extensions.CodeFenceGeneratingProvider
-import org.intellij.plugins.markdown.extensions.MarkdownCodeFenceCacheableProvider
+import org.intellij.plugins.markdown.lang.parser.CancellableText
 import org.intellij.plugins.markdown.lang.parser.MarkdownParserManager
 import org.intellij.plugins.markdown.ui.preview.html.links.IntelliJImageGeneratingProvider
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.NonNls
-import java.io.File
 import java.math.BigInteger
-import java.util.Objects
 
 object MarkdownUtil {
   @ApiStatus.Internal
   fun md5(buffer: String?, @NonNls key: String): String {
     val md5 = DigestUtil.md5()
-    Objects.requireNonNull(md5).update(buffer?.toByteArray(Charsets.UTF_8))
+    md5.update(buffer?.toByteArray(Charsets.UTF_8))
     val code = md5.digest(key.toByteArray(Charsets.UTF_8))
     val bi = BigInteger(code).abs()
     return bi.abs().toString(16)
   }
 
   fun generateMarkdownHtml(file: VirtualFile, text: String, project: Project?): String {
-    val parent = file.parent
-    val baseUri = if (parent != null) File(parent.path).toURI() else null
-
-    val parsedTree = MarkdownParserManager.createMarkdownParser(MarkdownParserManager.FLAVOUR).buildMarkdownTreeFromString(text)
-    val cacheCollector = MarkdownCodeFencePluginCacheCollector(file)
+    val parsedTree = MarkdownParserManager.createMarkdownParser(MarkdownParserManager.FLAVOUR)
+      .buildMarkdownTreeFromString(CancellableText.of(text))
 
     val linkMap = LinkMap.buildLinkMap(parsedTree, text)
     val footnoteMap = FootnoteMap.build(parsedTree, text)
-    val map = MarkdownParserManager.FLAVOUR.createHtmlGeneratingProviders(linkMap, baseUri).toMutableMap()
+    val map = MarkdownParserManager.FLAVOUR.createHtmlGeneratingProviders(linkMap, null).toMutableMap()
     map[GFMElementTypes.ALERT] = MarkdownAlertGeneratingProvider(map[MarkdownElementTypes.BLOCK_QUOTE]!!)
-    map[MarkdownElementTypes.CODE_FENCE] = createCodeFenceProvider(project, file, cacheCollector)
+    map[MarkdownElementTypes.CODE_FENCE] = createCodeFenceProvider(project, file)
     if (project != null) {
       map[MarkdownElementTypes.IMAGE] = IntelliJImageGeneratingProvider(linkMap)
       map[MarkdownElementTypes.PARAGRAPH] = ParagraphGeneratingProvider()
@@ -50,26 +45,18 @@ object MarkdownUtil {
     map[MarkdownElementTypes.SHORT_REFERENCE_LINK] = FootnoteReferenceProvider(footnoteMap, map[MarkdownElementTypes.SHORT_REFERENCE_LINK]!!)
     map[MarkdownElementTypes.PARAGRAPH] = FootnoteNodeSuppressor(footnoteMap, map[MarkdownElementTypes.PARAGRAPH]!!)
     map[MarkdownElementTypes.CODE_BLOCK] = FootnoteNodeSuppressor(footnoteMap, map[MarkdownElementTypes.CODE_BLOCK]!!)
+    map[MarkdownElementTypes.CODE_FENCE] = FootnoteNodeSuppressor(footnoteMap, map[MarkdownElementTypes.CODE_FENCE]!!)
 
     val mainHtml = HtmlGenerator(text, parsedTree, map, true).generateHtml()
 
-    MarkdownCodeFenceHtmlCache.getInstance().registerCacheProvider(cacheCollector)
-
-    val footnoteHtml = footnoteMap.generateFootnoteHtml(baseUri)
+    val footnoteHtml = footnoteMap.generateFootnoteHtml()
     return if (footnoteHtml.isEmpty()) mainHtml
            else mainHtml.dropLast("</body>".length) + "\n" + footnoteHtml + "\n</body>"
   }
 
   @ApiStatus.Internal
-  fun createCodeFenceProvider(
-    project: Project?,
-    file: VirtualFile?,
-    collector: MarkdownCodeFencePluginCacheCollector
-  ): GeneratingProvider {
+  fun createCodeFenceProvider(project: Project?, file: VirtualFile?): GeneratingProvider {
     val providers = CodeFenceGeneratingProvider.collectProviders()
-    for (provider in providers.asSequence().filterIsInstance<MarkdownCodeFenceCacheableProvider>()) {
-      provider.collector = collector
-    }
     return DefaultCodeFenceGeneratingProvider(providers.toTypedArray(), project, file)
   }
 }

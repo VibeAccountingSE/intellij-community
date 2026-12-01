@@ -58,9 +58,9 @@ public class RunContentDescriptor implements Disposable {
   private Content myContent;
   private String myContentToolWindowId;
   private RunContentDescriptorId myId = null;
-  private final AnAction @NotNull [] myRestartActions;
+  private AnAction @NotNull [] myRestartActions;
 
-  private final @Nullable Runnable myActivationCallback;
+  private @Nullable Runnable myActivationCallback;
 
   private String myRunConfigurationName;
   private String myRunConfigurationTypeId;
@@ -161,6 +161,9 @@ public class RunContentDescriptor implements Disposable {
     myComponent = null;
     myProcessHandler = null;
     myContent = null;
+    myActivationCallback = null;
+    myRunnerLayoutUi = null;
+    myRestartActions = AnAction.EMPTY_ARRAY;
   }
 
   /**

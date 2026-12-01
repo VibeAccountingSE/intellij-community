@@ -1,4 +1,4 @@
-// Copyright 2000-2022 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.packaging.repository
 
 import com.google.gson.Gson
@@ -14,7 +14,7 @@ import com.intellij.util.xmlb.annotations.Transient
 import com.jetbrains.python.errorProcessing.MessageError
 import com.jetbrains.python.errorProcessing.PyResult
 import com.jetbrains.python.packaging.PyPIPackageUtil
-import com.jetbrains.python.packaging.PyPackageVersionComparator
+import com.intellij.python.requirements.PyPackageVersionComparator
 import com.jetbrains.python.packaging.PyRequirement
 import com.jetbrains.python.packaging.cache.PythonPackageSearchResult
 import com.jetbrains.python.packaging.cache.PythonSimpleRepositoryCacheService
@@ -23,6 +23,8 @@ import com.jetbrains.python.packaging.common.ProjectUrl
 import com.jetbrains.python.packaging.common.PythonPackageDetails
 import com.jetbrains.python.packaging.common.PythonRepositoryPackageSpecification
 import com.jetbrains.python.packaging.common.PythonSimplePackageDetails
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.apache.http.client.utils.URIBuilder
 import org.jetbrains.annotations.ApiStatus
 import java.io.IOException
@@ -33,7 +35,7 @@ import java.nio.charset.StandardCharsets
 private val GSON = Gson()
 
 internal fun PyPackageRepository.buildPackageDetailsBySimpleDetailsProtocol(packageName: String): PyResult<PythonSimplePackageDetails> {
-  val repositoryUrl = repositoryUrl ?: return PyResult.failure(MessageError("There is no repository url for $name"))
+  val repositoryUrl = repositoryUrl.ifEmpty { return PyResult.failure(MessageError("There is no repository url for $name")) }
 
   val packageDetails = runCatching {
     val packageDetailsUrl = PyPIPackageUtil.buildDetailsUrl(repositoryUrl, packageName)
@@ -45,7 +47,8 @@ internal fun PyPackageRepository.buildPackageDetailsBySimpleDetailsProtocol(pack
     GSON.fromJson(rawInfo, PyPIPackageUtil.PackageDetails::class.java)
   }.getOrElse { throwable ->
     when (throwable) {
-      is JsonSyntaxException, is PyPIPackageUtil.NotSimpleRepositoryApiUrlException, is IOException -> return PyResult.localizedError(throwable.localizedMessage)
+      is JsonSyntaxException, is PyPIPackageUtil.NotSimpleRepositoryApiUrlException, is IOException -> return PyResult.localizedError(
+        throwable.localizedMessage)
       else -> throw throwable
     }
   }
@@ -69,16 +72,18 @@ internal fun PyPackageRepository.buildPackageDetailsBySimpleDetailsProtocol(pack
 open class PyPackageRepository() {
   var name: String = ""
     internal set
-  var repositoryUrl: String? = null
+
+  var repositoryUrl: String = ""
     internal set
   var login: String? = null
     internal set
   var authorizationType: PyPackageRepositoryAuthenticationType = PyPackageRepositoryAuthenticationType.NONE
     internal set
+  open var enabled: Boolean = true
 
   constructor(name: String, repositoryUrl: String?, login: String?) : this() {
     this.name = name
-    this.repositoryUrl = repositoryUrl
+    this.repositoryUrl = repositoryUrl.orEmpty()
     this.login = login
   }
 
@@ -86,9 +91,9 @@ open class PyPackageRepository() {
 
   val urlForInstallation: URL?
     get() {
-      val baseUrl = repositoryUrl ?: return null
+      val baseUrl = repositoryUrl.ifEmpty { return null }
       val userLogin = login.takeUnless { it.isNullOrBlank() } ?: return URL(baseUrl)
-      val userPassword = getPassword() ?: return URL(baseUrl)
+      val userPassword = getPassword().ifEmpty { return URL(baseUrl) }
       return buildAuthenticatedUrl(baseUrl, userLogin, userPassword)
     }
 
@@ -96,52 +101,47 @@ open class PyPackageRepository() {
     URIBuilder(baseUrl).setUserInfo(login, password).build().toURL()
 
   @Transient
-  fun getPassword(): String? = cachedPassword.get()
+  fun getPassword(): String = cachedPassword.get().orEmpty()
 
   fun setPassword(pass: String?) = cachedPassword.set(Credentials(login, pass))
 
   fun clearCredentials() = cachedPassword.set(null)
 
   @ApiStatus.Internal
-  @RequiresBackgroundThread
-  fun findPackageSpecificationWithSpec(pyRequirement: PyRequirement): PythonRepositoryPackageSpecification? =
+  suspend fun findPackageSpecificationWithSpec(pyRequirement: PyRequirement): PythonRepositoryPackageSpecification? =
     if (hasPackage(pyRequirement))
       PythonRepositoryPackageSpecification(this, pyRequirement)
     else
       null
 
   @ApiStatus.Internal
-  @RequiresBackgroundThread
-  fun findPackageSpecification(
+  suspend fun findPackageSpecification(
     pyRequirement: PyRequirement,
   ): PythonRepositoryPackageSpecification? {
     return findPackageSpecificationWithSpec(pyRequirement)
   }
 
-  @RequiresBackgroundThread
-  open fun search(needle: String, pageSize: Int = 100): PythonPackageSearchResult {
+  open suspend fun search(needle: String, pageSize: Int = 100): PythonPackageSearchResult {
     val cache = service<PythonSimpleRepositoryCacheService>()[this] ?: return PythonPackageSearchResult(0, emptyList(), pageSize)
     return cache.search(needle, pageSize)
   }
 
-  @RequiresBackgroundThread
-  open fun hasPackage(name: String): Boolean {
+  open suspend fun hasPackage(name: String): Boolean {
     val cache = service<PythonSimpleRepositoryCacheService>()[this] ?: return false
-    return name in cache
+    return cache.contains(name)
   }
 
-  @RequiresBackgroundThread
   open fun getSize(): Int {
     val cache = service<PythonSimpleRepositoryCacheService>()[this] ?: return 0
     return cache.size
   }
 
-  @RequiresBackgroundThread
-  open fun hasPackage(pyPackage: PyRequirement): Boolean = hasPackage(pyPackage.name)
+  open suspend fun hasPackage(pyPackage: PyRequirement): Boolean = hasPackage(pyPackage.name)
 
-  open fun buildPackageDetails(packageName: String): PyResult<PythonPackageDetails> {
-    return buildPackageDetailsBySimpleDetailsProtocol(packageName)
-  }
+  open suspend fun buildPackageDetails(packageName: String): PyResult<PythonPackageDetails> =
+    withContext(Dispatchers.IO) {
+      buildPackageDetailsBySimpleDetailsProtocol(packageName)
+    }
 
   /**
    * Generic project url link for [packageName]. Returns `null` when the repository has no
@@ -149,8 +149,7 @@ open class PyPackageRepository() {
    * case.
    */
   open fun getProjectUrl(packageName: String): ProjectUrl? {
-    val base = repositoryUrl?.trimEnd('/') ?: return null
-    if (base.isEmpty()) return null
+    val base = repositoryUrl.trimEnd('/').ifEmpty { return null }
     val encoded = URLEncoder.encode(packageName, StandardCharsets.UTF_8)
     val label = name.ifBlank { DEFAULT_PROJECT_URL_LABEL }
     return ProjectUrl(label, "$base/project/$encoded/")

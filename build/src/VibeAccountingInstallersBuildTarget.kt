@@ -1,6 +1,5 @@
 // Copyright 2025 VibeAccountingSE contributors. Use of this source code is governed by the Apache 2.0 license.
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
+import org.jetbrains.intellij.build.BuildLifetime
 import org.jetbrains.intellij.build.BuildOptions
 import org.jetbrains.intellij.build.BuildPaths.Companion.COMMUNITY_ROOT
 import org.jetbrains.intellij.build.VibeAccountingProperties
@@ -10,7 +9,7 @@ import org.jetbrains.intellij.build.impl.createBuildContext
 object VibeAccountingInstallersBuildTarget {
   @JvmStatic
   fun main(args: Array<String>) {
-    runBlocking(Dispatchers.Default) {
+    BuildLifetime().use { lifetime ->
       val options = BuildOptions()
       options.buildStepsToSkip = options.buildStepsToSkip + setOf(
         BuildOptions.SEARCHABLE_OPTIONS_INDEX_STEP,
@@ -23,6 +22,7 @@ object VibeAccountingInstallersBuildTarget {
         productProperties = VibeAccountingProperties(COMMUNITY_ROOT.communityRoot),
         setupTracer = true,
         options = options,
+        lifetime = lifetime,
       )
       context.compileModules(moduleNames = null)
       buildDistributions(context)

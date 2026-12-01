@@ -12,10 +12,12 @@ import com.intellij.ide.plugins.PluginManagerCore.isVendorJetBrains
 import com.intellij.ide.setToolTipText
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.impl.ApplicationInfoImpl
+import com.intellij.openapi.application.readActionBlocking
 import com.intellij.openapi.diagnostic.UnhandledReportSinkService
 import com.intellij.openapi.diagnostic.UnhandledReportSinkService.PluginFreezeReportData
-import com.intellij.openapi.diagnostic.thisLogger
+import com.intellij.openapi.diagnostic.fileLogger
 import com.intellij.openapi.extensions.PluginDescriptor
+import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.project.IntelliJProjectUtil
 import com.intellij.openapi.project.Project
@@ -27,40 +29,46 @@ import com.intellij.ui.EditorNotificationPanel
 import com.intellij.ui.EditorNotificationProvider
 import com.intellij.ui.EditorNotifications
 import com.intellij.util.application
-import java.nio.file.Path
 import java.util.Collections
 import java.util.function.Function
 import javax.swing.JComponent
 
+private val LOG = fileLogger()
+
 internal class PluginFreezeNotifier : FreezeNotifier {
-  override fun notifyFreeze(event: LogMessage, currentDumps: Collection<ThreadDump>, reportDir: Path, durationMs: Long) {
+  override suspend fun notifyFreeze(
+    event: LogMessage,
+    problematicPluginId: PluginId,
+    currentDumps: Collection<ThreadDump>,
+    durationMs: Long,
+  ) {
     val freezeWatcher = PluginFreezeWatcher.getInstance()
 
     val freezeReason = freezeWatcher.getFreezeReason()
-    if (freezeReason != null) return // still have previous reason shown to user
+    if (freezeReason != null) {
+      LOG.info("Still have previous reason shown to user, ignoring new one")
+      return
+    }
 
-    for (dump in currentDumps) {
-      val reason = freezeWatcher.dumpedThreads(event, dump, durationMs)
-      if (reason != null) {
-        LifecycleUsageTriggerCollector.pluginFreezeDetected(reason.pluginId, durationMs, reason.reportToUser)
-        thisLogger().warn("Identified UI freeze in plugin ${reason.pluginId} for $durationMs ms")
-        if (reason.reportToUser) {
-          reportFreeze()
+    val reason = freezeWatcher.processFreeze(event, problematicPluginId, durationMs)
+    if (reason != null) {
+      if (reason.reportToUser) {
+        readActionBlocking {
+          updateUi()
         }
-
-        UnhandledReportSinkService.getInstance()?.report(PluginFreezeReportData(
-          reason.pluginId,
-          reason.event.message,
-          durationMs,
-          reason.event.allAttachments,
-          currentDumps
-        ))
-        break
       }
+
+      UnhandledReportSinkService.getInstance()?.report(PluginFreezeReportData(
+        reason.pluginId,
+        reason.event.message,
+        durationMs,
+        reason.event.allAttachments,
+        currentDumps
+      ))
     }
   }
 
-  private fun reportFreeze() {
+  private fun updateUi() {
     for (project in ProjectManager.getInstance().openProjects) {
       EditorNotifications.getInstance(project).updateAllNotifications()
     }
@@ -114,25 +122,32 @@ internal class PluginFreezeNotificationPanel : EditorNotificationProvider {
     if (reported.add(freezeReason)) {
       // must be added only once
       MessagePool.getInstance().addErrorMessage(freezeReason.event).invokeOnCompletion {
-        application.invokeLater(
-          {
-            if (project.isDisposed) return@invokeLater
-
-            val dialog = object : IdeErrorsDialog(MessagePool.getInstance(), project, ijProject, freezeReason.event) {
-              override fun updateOnSubmit() {
-                super.updateOnSubmit()
-
-                PluginsFreezesService.getInstance().mutePlugin(pluginDescriptor.pluginId)
-
-                LifecycleUsageTriggerCollector.pluginFreezeReported(pluginDescriptor.pluginId)
-                closePanel(project)
-              }
-            }
-
-            dialog.show()
-          }, ModalityState.nonModal())
+        openInErrorDialog(project, ijProject, freezeReason, pluginDescriptor)
       }
     }
+    else { // already added to pool
+      openInErrorDialog(project, ijProject, freezeReason, pluginDescriptor)
+    }
+  }
+
+  private fun openInErrorDialog(project: Project, ijProject: Boolean, freezeReason: FreezeReason, pluginDescriptor: PluginDescriptor) {
+    application.invokeLater(
+      {
+        if (project.isDisposed) return@invokeLater
+
+        val dialog = object : IdeErrorsDialog(MessagePool.getInstance(), project, ijProject, freezeReason.event) {
+          override fun updateOnSubmit() {
+            super.updateOnSubmit()
+
+            PluginsFreezesService.getInstance().mutePlugin(pluginDescriptor.pluginId)
+
+            LifecycleUsageTriggerCollector.pluginFreezeReported(pluginDescriptor.pluginId)
+            closePanel(project)
+          }
+        }
+
+        dialog.show()
+      }, ModalityState.nonModal())
   }
 
   private fun closePanel(project: Project) {

@@ -78,6 +78,14 @@ interface TerminalOutputModel {
   val cursorOffset: TerminalOffset
 
   /**
+   * The offset where the terminal screen starts. Everything between [startOffset] and this offset is
+   * the history that has scrolled off the screen.
+   *
+   * Guaranteed to be between [startOffset] and [endOffset] (inclusive), and at or before [cursorOffset].
+   */
+  val screenTopOffset: TerminalOffset
+
+  /**
    * The current offset of the start of the available part of the output.
    *
    * Anything before this index has been already trimmed and no longer available.
@@ -167,7 +175,26 @@ interface TerminalOutputModel {
   /** Returns null if there is no specific highlighting range at [documentOffset] */
   @ApiStatus.Internal
   fun getHighlightingAt(documentOffset: TerminalOffset): HighlightingInfo?
+
+  /**
+   * Returns the OSC8 hyperlinks currently present in the output, ordered by offset.
+   *
+   * Offsets are absolute (see [TerminalOutputModel]), so a link keeps its identity across trimming.
+   */
+  @ApiStatus.Internal
+  fun getOsc8Hyperlinks(): List<TerminalOutputOsc8Hyperlink>
 }
+
+/**
+ * OSC8 hyperlink present in the terminal output: the [uri] target attached to the text
+ * range `[startOffset, endOffset)` (absolute offsets).
+ */
+@ApiStatus.Internal
+data class TerminalOutputOsc8Hyperlink(
+  val startOffset: TerminalOffset,
+  val endOffset: TerminalOffset,
+  val uri: String,
+)
 
 /**
  * A snapshot of [TerminalOutputModel].

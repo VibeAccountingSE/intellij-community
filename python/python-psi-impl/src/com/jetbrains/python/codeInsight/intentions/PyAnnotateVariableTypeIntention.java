@@ -21,7 +21,7 @@ import com.jetbrains.python.codeInsight.dataflow.scope.ScopeUtil;
 import com.jetbrains.python.codeInsight.intentions.PyTypeHintGenerationUtil.AnnotationInfo;
 import com.jetbrains.python.codeInsight.intentions.PyTypeHintGenerationUtil.Pep484IncompatibleTypeException;
 import com.jetbrains.python.documentation.PythonDocumentationProvider;
-import com.jetbrains.python.documentation.doctest.PyDocstringFile;
+import com.jetbrains.python.documentation.doctest.PyDoctestFile;
 import com.jetbrains.python.psi.AccessDirection;
 import com.jetbrains.python.psi.LanguageLevel;
 import com.jetbrains.python.psi.PyAssignmentStatement;
@@ -53,6 +53,8 @@ import com.jetbrains.python.psi.types.PyLiteralType;
 import com.jetbrains.python.psi.types.PyType;
 import com.jetbrains.python.psi.types.TypeEvalContext;
 import one.util.streamex.StreamEx;
+
+import static com.jetbrains.python.psi.types.PyTypeUtilKt.isAnyOrUnknown;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -74,7 +76,7 @@ public final class PyAnnotateVariableTypeIntention extends PyBaseIntentionAction
 
   @Override
   public boolean isAvailable(@NotNull Project project, Editor editor, PsiFile psiFile) {
-    if (!(psiFile instanceof PyFile) || psiFile instanceof PyDocstringFile) {
+    if (!(psiFile instanceof PyFile) || psiFile instanceof PyDoctestFile) {
       return false;
     }
     final List<PyTargetExpression> resolved = findSuitableTargetsUnderCaret(project, editor, psiFile);
@@ -326,7 +328,7 @@ public final class PyAnnotateVariableTypeIntention extends PyBaseIntentionAction
 
   private static @Nullable PyType getInferredTypeOrObject(@NotNull PyTypedElement target, @NotNull TypeEvalContext context) {
     final PyType inferred = context.getType(target);
-    return inferred != null ? inferred : PyBuiltinCache.getInstance(target).getObjectType();
+    return !isAnyOrUnknown(inferred) ? inferred : PyBuiltinCache.getInstance(target).getObjectType();
   }
 
   private static boolean isInsideTupleUnpacking(@NotNull PyTargetExpression target) {

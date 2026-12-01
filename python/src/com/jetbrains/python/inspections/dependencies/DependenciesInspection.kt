@@ -1,12 +1,12 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.inspections.dependencies
 
+import com.intellij.python.pyproject.model.evolution.findEvoPyProjectIfReady
 import com.intellij.codeInspection.LocalInspectionTool
 import com.intellij.codeInspection.LocalInspectionToolSession
 import com.intellij.codeInspection.LocalQuickFix
 import com.intellij.codeInspection.ProblemHighlightType
 import com.intellij.codeInspection.ProblemsHolder
-import com.intellij.psi.HintedPsiElementVisitor
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiElementVisitor
 import com.intellij.psi.PsiFile
@@ -18,12 +18,10 @@ import com.jetbrains.python.packaging.PyRequirement
 import com.jetbrains.python.packaging.common.PythonOutdatedPackage
 import com.jetbrains.python.packaging.management.PythonPackageManager
 import com.jetbrains.python.psi.injectionParent
-import com.jetbrains.python.requirements.getPythonSdk
 import com.jetbrains.python.requirements.inspections.quickfixes.InstallAllRequirementsQuickFix
 import com.jetbrains.python.requirements.inspections.quickfixes.InstallRequirementQuickFix
 import com.jetbrains.python.requirements.inspections.quickfixes.UpdateAllRequirementQuickFix
 import com.jetbrains.python.requirements.inspections.quickfixes.UpdateRequirementQuickFix
-import com.jetbrains.python.sdk.isReadOnly
 import org.jetbrains.annotations.ApiStatus
 
 /**
@@ -38,67 +36,72 @@ import org.jetbrains.annotations.ApiStatus
  *    available in the configured repository) → "Requirement <name>=<v>, latest is <v>", with
  *    quick fixes [UpdateRequirementQuickFix] and [UpdateAllRequirementQuickFix].
  *
- * This is conceptually a file-level inspection: it analyses a whole dependency file (or an
- * injected requirements fragment) against the active interpreter. The visitor is therefore
- * driven only for the file element (see [HintedPsiElementVisitor]) and resolves the SDK and
- * package manager once, instead of re-resolving them for every PSI element.
+ * This is conceptually a file-level inspection: it analyzes a whole dependency file against 
+ * the active interpreter. The visitor is therefore driven only for the file element resolves
+ * the SDK and package manager once, instead of re-resolving them for every PSI element.
  *
- * An inspection for a specific PSI file should be specified via [DependenciesInspectionProvider]
+ * An inspection for a specific PSI file should be specified via [DependenciesPsiProvider]
  * extension point. For an example, refer to
- * [com.jetbrains.python.requirements.inspections.tools.RequirementsDependenciesInspectionProvider].
+ * [com.jetbrains.python.requirements.inspections.tools.RequirementsDependenciesPsiProvider].
  */
 @ApiStatus.Internal
 class DependenciesInspection : LocalInspectionTool() {
+  override fun isAvailableForFile(file: PsiFile): Boolean {
+    if (DependenciesPsiProviderData.classes.none { it.isInstance(file) }) {
+      return false
+    }
+
+    val interpreter = file.findEvoPyProjectIfReady(mainForOrphans = false)?.interpreter ?: return false
+    val packageManager = PythonPackageManager.forPythonInterpreter(file.project, interpreter)
+
+    return file.injectionParent() == null && packageManager.tracksDependencyFile(file)
+  }
+  
   override fun buildVisitor(
     holder: ProblemsHolder,
     isOnTheFly: Boolean,
     session: LocalInspectionToolSession,
-  ): PsiElementVisitor = object : PsiElementVisitor(), HintedPsiElementVisitor {
-    override fun getHintPsiElements(): List<Class<*>> = DependenciesInspectionProviderData.providers.map { it.`class` }
+  ): PsiElementVisitor {
+    val interpreter = session.file.findEvoPyProjectIfReady(mainForOrphans = false)?.interpreter ?: return PsiElementVisitor.EMPTY_VISITOR
+    val packageManager = PythonPackageManager.forPythonInterpreter(session.file.project, interpreter)
+    return Visitor(holder, packageManager)
+  }
 
-    override fun visitElement(element: PsiElement) {
-      val psiFile = element as? PsiFile ?: return
-      val sdk = getPythonSdk(psiFile)?.takeIf { !it.isReadOnly } ?: return
-      val packageManager = PythonPackageManager.forSdk(psiFile.project, sdk)
+  override fun isDumbAware(): Boolean = true
 
-      // The dependency file this PSI belongs to: for an injected requirements fragment (pyproject.toml's
-      // [project].dependencies, environment.yml's pip section) that's the host file; otherwise the file
-      // itself. Inspect only when the interpreter's package manager actually tracks that file in its
-      // cached dependency-file tree (the root plus, e.g., uv workspace members), not merely a file that
-      // shares the name. The cache is seeded only after installed packages load, so this also means the
-      // data we compare against is ready.
-      val dependencyFile = psiFile.injectionParent()?.containingFile ?: psiFile
-      if (!packageManager.tracksDependencyFile(dependencyFile)) {
-        return
+  private class Visitor(
+    private val holder: ProblemsHolder,
+    private val packageManager: PythonPackageManager,
+  ) : PsiElementVisitor() {
+    override fun visitFile(rootFile: PsiFile) {
+      val dependencyMap = PyDependencyDeclarations.collect(rootFile) { file, provider ->
+        verifyNonEmptyFile(file, provider, packageManager)
       }
 
-      val (provider, dependencies) = DependenciesInspectionProviderData.providers.firstNotNullOfOrNull { provider ->
-        provider.getDependencies(psiFile)?.let { provider to it }
-      } ?: return
-
-      if (psiFile.injectionParent() == null) {
-        verifyNonEmptyFile(psiFile, provider, packageManager)
-      }
-
-      packageManager.verifyPackageManager(dependencies)
+      packageManager.verifyPackageManager(dependencyMap)
     }
 
-    private fun verifyNonEmptyFile(psiFile: PsiFile, provider: DependenciesInspectionProvider<*>, packageManager: PythonPackageManager) {
+    private fun verifyNonEmptyFile(psiFile: PsiFile, provider: DependenciesPsiProvider<*>, packageManager: PythonPackageManager) {
       if (!psiFile.text.isNullOrBlank()) {
         return
       }
 
-      val dependenciesExporter = packageManager.dependenciesExporter ?: return
+      val fixes =
+        packageManager
+          .dependenciesExporter
+          ?.let { arrayOf(ExportDependenciesQuickFix(it)) }
+        ?: emptyArray()
+      val inspectionMessage = provider.emptyFileInspectionMessage ?: return
 
       holder.registerProblem(
         psiFile,
-        provider.emptyFileInspectionMessage,
+        inspectionMessage,
         ProblemHighlightType.GENERIC_ERROR_OR_WARNING,
-        ExportDependenciesQuickFix(dependenciesExporter),
+        *fixes,
       )
     }
 
-    private fun PythonPackageManager.verifyPackageManager(dependencyMap: DependenciesMap) {
+    private fun PythonPackageManager.verifyPackageManager(dependencyMap: DependencyMap) {
       val installedPackages = listInstalledPackagesSnapshot()
       val outdatedPackages = listOutdatedPackagesSnapshot()
 
@@ -125,7 +128,7 @@ class DependenciesInspection : LocalInspectionTool() {
         }
       }
 
-      populateNotInstalledProblems(notInstalled,  updateLockedAction() != null)
+      populateNotInstalledProblems(notInstalled, updateLockedAction() != null)
       populateOutdatedProblems(outdated)
     }
 
@@ -181,7 +184,7 @@ class DependenciesInspection : LocalInspectionTool() {
       if (outdated.isEmpty()) return
 
       val updateAllQuickFix = if (outdated.size > 1) {
-        UpdateAllRequirementQuickFix(outdated.map { it.first.name }.toSet())
+        UpdateAllRequirementQuickFix(outdated.map { it.first })
       }
       else {
         null
@@ -196,7 +199,7 @@ class DependenciesInspection : LocalInspectionTool() {
         )
         val fixes =
           listOfNotNull(
-            UpdateRequirementQuickFix(pythonOutdatedPackage.name),
+            UpdateRequirementQuickFix(pythonOutdatedPackage),
             updateAllQuickFix
           ).toTypedArray()
 
@@ -209,6 +212,4 @@ class DependenciesInspection : LocalInspectionTool() {
       }
     }
   }
-
-  override fun isDumbAware(): Boolean = true
 }

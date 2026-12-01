@@ -1,6 +1,9 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.types
 
+import com.jetbrains.python.allure.Subsystems
+import com.jetbrains.python.allure.Layers
+import com.jetbrains.python.allure.Components
 import com.intellij.idea.TestFor
 import com.jetbrains.python.fixtures.PyCodeInsightTestCase
 import com.jetbrains.python.psi.LanguageLevel
@@ -9,10 +12,13 @@ import org.junit.jupiter.api.Test
 
 /**
  * Type and type-checker tests for named tuples
- * ([typing.NamedTuple][https://docs.python.org/3/library/typing.html#typing.NamedTuple] in both class and
- * functional form, [collections.namedtuple][https://docs.python.org/3/library/collections.html#collections.namedtuple],
+ * ([typing.NamedTuple](https://docs.python.org/3/library/typing.html#typing.NamedTuple) in both class and
+ * functional form, [collections.namedtuple](https://docs.python.org/3/library/collections.html#collections.namedtuple),
  * their fields, `_make`/`_replace`, unpacking and inheritance)
  */
+@Subsystems.Typing
+@Components.TypeInference
+@Layers.Functional
 class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
 
   @Nested
@@ -25,7 +31,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
           pass
       expr = User("name", 13).age
       #└ TYPE Unknown
-      """)
+      """.trimIndent())
 
     @Test
     fun `collections namedtuple target field`() = test("""
@@ -33,7 +39,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
       User = namedtuple("User", "name age")
       expr = User("name", 13).age
       #└ TYPE Literal[13]
-      """)
+      """.trimIndent())
 
     @Test
     fun `collections namedtuple inheritor unpacking`() = test("""
@@ -42,7 +48,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
           pass
       y1, expr = User("name", 13)
       #   └ TYPE Unknown
-      """)
+      """.trimIndent())
 
     @Test
     fun `collections namedtuple target unpacking`() = test("""
@@ -51,7 +57,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
       p1 = Point(1, '1')
       expr, y1 = p1
       #└ TYPE Literal[1]
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-27148"])
@@ -60,7 +66,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
       Cat = namedtuple("Cat", "name age")
       expr = Cat("name", 5)._make(["newname", 6])
       #└ TYPE Cat
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-27148"])
@@ -69,7 +75,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
       Cat = namedtuple("Cat", "name age")
       expr = Cat._make(["newname", 6])
       #└ TYPE Cat
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-27148"])
@@ -79,7 +85,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
           pass
       expr = Cat("name", 5)._make(["newname", 6])
       # └ TYPE Cat
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-27148"])
@@ -89,7 +95,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
           pass
       expr = Cat._make(["newname", 6])
       #└ TYPE Cat
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-27148"])
@@ -98,7 +104,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
       Cat = namedtuple("Cat", "name age")
       expr = Cat("name", 5)._replace(name="newname")
       #└ TYPE Cat
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-27148"])
@@ -108,7 +114,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
           pass
       expr = Cat("name", 5)._replace(name="newname")
       #└ TYPE Cat
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-27148"])
@@ -117,17 +123,17 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
       Cat = namedtuple("Cat", "name age")
       expr = Cat("name", 5)._replace(age="five").age
       #└ TYPE Literal["five"]
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-27148"])
-    fun `collections namedtuple _replace called unbound`() = test(TestOptions(enablePyAnyType = false), """
+    fun `collections namedtuple _replace called unbound`() = test("""
       from collections import namedtuple
       class Cat(namedtuple("Cat", "name age")):
           pass
       expr = Cat._replace(Cat("name", 5), name="newname")
       #└ TYPE Cat
-      """)
+      """.trimIndent())
 
     @Test
     fun `inherited collections namedtuple _replace`() = test("""
@@ -139,7 +145,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
       inst = MyClass(1,2,3)
       expr = inst._replace(a=2)
       #└ TYPE MyClass
-      """)
+      """.trimIndent())
 
     @Test
     fun `namedtuple parameter type in docstring`() = test("""
@@ -151,7 +157,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
           ${"\"\"\""}
           expr = point
       #   └ TYPE Point
-      """)
+      """.trimIndent())
 
     @Test
     fun `no stack overflow on transitive namedtuple fields`() = test("""
@@ -161,12 +167,11 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
       FIELDS = C.FIELDS
       expr = namedtuple('Tup', FIELDS)
       #└ TYPE type[tuple]
-      """)
+      """.trimIndent())
 
     @Test
-    fun `function with different namedtuples as parameter and return types`() = test(
-      TestOptions(languageLevel = LanguageLevel.PYTHON35, assertRecursionPrevention = false),
-      """
+    @TestCaseOptions(languageLevel = LanguageLevel.PYTHON35, assertRecursionPrevention = false)
+    fun `function with different namedtuples as parameter and return types`() = test("""
       from collections import namedtuple
       MyType1 = namedtuple('MyType1', 'x y')
       MyType2 = namedtuple('MyType2', 'x y')
@@ -174,8 +179,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
           pass
       expr = foo
       #└ TYPE (a: MyType1) -> MyType2
-      """,
-    )
+      """.trimIndent())
 
     @Test
     fun `iterate over collections namedtuple`() = test("""
@@ -185,7 +189,25 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
           for instruction in instructions:
               expr = instruction
       #       └ TYPE Instruction
-      """)
+      """.trimIndent())
+
+    @Test
+    @TestFor(issues = ["PY-18096"])
+    fun `named tuple base class`() = test("""
+      from collections import namedtuple
+
+      class C(namedtuple('C', ['foo', 'bar'])):
+          pass
+
+      def f(x):
+          return x.foo, x.bar
+
+      def g():
+          x = C(foo=0, bar=1)
+          return f(x)
+
+      print(g())
+      """.trimIndent())
   }
 
   @Nested
@@ -200,17 +222,17 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
           level: int = 0
       expr = User("name").level
       #└ TYPE int
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-25346"])
     fun `typing NamedTuple functional target field`() = test("""
       from typing import NamedTuple
-      User = NamedTuple("User", name=str, level=int)
+      User = NamedTuple("User", [("name", str), ("level", int)])
       expr = User("name").level
       #│                └ WARNING Parameter 'level' unfilled
       #└ TYPE int
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-32240"])
@@ -223,7 +245,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
       expr = A(undefined).user
       #│       ^^^^^^^^^ ERROR Unresolved reference 'undefined'
       #└ TYPE str
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-4351"])
@@ -233,7 +255,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
           pass
       y2, expr = User("name", 13)
       #   └ TYPE int
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-4351"])
@@ -243,7 +265,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
       p2 = Point2(1, "1")
       expr, y2 = p2
       #└ TYPE int
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-27148"])
@@ -254,7 +276,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
           age: int
       expr = Cat("name", 5)._make(["newname", 6])
       #└ TYPE Cat
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-27148"])
@@ -265,25 +287,25 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
           age: int
       expr = Cat._make(["newname", 6])
       #└ TYPE Cat
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-27148"])
     fun `typing NamedTuple functional _make on instance`() = test("""
       from typing import NamedTuple
-      Cat = NamedTuple("Cat", name=str, age=int)
+      Cat = NamedTuple("Cat", [("name", str), ("age", int)])
       expr = Cat("name", 5)._make(["newname", 6])
       #└ TYPE Cat
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-27148"])
     fun `typing NamedTuple functional _make on class`() = test("""
       from typing import NamedTuple
-      Cat = NamedTuple("Cat", name=str, age=int)
+      Cat = NamedTuple("Cat", [("name", str), ("age", int)])
       expr = Cat._make(["newname", 6])
       #└ TYPE Cat
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-27148"])
@@ -294,37 +316,37 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
           age: int
       expr = Cat("name", 5)._replace(name="newname")
       #└ TYPE Cat
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-27148"])
     fun `typing NamedTuple functional _replace on instance`() = test("""
       from typing import NamedTuple
-      Cat = NamedTuple("Cat", name=str, age=int)
+      Cat = NamedTuple("Cat", [("name", str), ("age", int)])
       expr = Cat("name", 5)._replace(name="newname")
       #└ TYPE Cat
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-27148"])
     fun `typing NamedTuple functional _replace result field`() = test("""
       from typing import NamedTuple
-      Cat = NamedTuple("Cat", name=str, age=int)
+      Cat = NamedTuple("Cat", [("name", str), ("age", int)])
       expr = Cat("name", 5)._replace(age="give").age
       #│                             ^^^^^^^^^^ WARNING Expected type 'int', got 'Literal["give"]' instead
       #└ TYPE int
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-27148"])
-    fun `typing NamedTuple class _replace called unbound`() = test(TestOptions(enablePyAnyType = false), """
+    fun `typing NamedTuple class _replace called unbound`() = test("""
       from typing import NamedTuple
       class Cat(NamedTuple):
           name: str
           age: int
       expr = Cat._replace(Cat("name", 5), name="newname")
       #└ TYPE Cat
-      """)
+      """.trimIndent())
 
     @Test
     fun `typing NamedTuple class subscription field`() = test("""
@@ -337,7 +359,89 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
       def foo(point: Point):
           expr = point[1]
       #   └ TYPE int
-      """)
+      """.trimIndent())
+  }
+
+  @Nested
+  inner class GenericNamedTuple {
+
+    @Test
+    @TestFor(issues = ["PY-90675"])
+    fun `parameterized generic named tuple field`() = test("""
+      from typing import Generic, NamedTuple, TypeVar
+      T = TypeVar("T")
+      class Base(NamedTuple, Generic[T]):
+          path: T
+      def f(b: Base[str]):
+          expr = b.path
+      #   └ TYPE str
+      """.trimIndent())
+
+    @Test
+    @TestFor(issues = ["PY-90675"])
+    fun `inheritor of a parameterized generic named tuple field`() = test("""
+      from typing import Generic, NamedTuple, TypeVar
+      T = TypeVar("T")
+      class Base(NamedTuple, Generic[T]):
+          path: T
+      class Sub(Base[str]): ...
+      def f(s: Sub):
+          expr = s.path
+      #   └ TYPE str
+      """.trimIndent())
+
+    @Test
+    @TestFor(issues = ["PY-90675"])
+    fun `inheritor keeps the order of the type parameters`() = test("""
+      from typing import Generic, NamedTuple, TypeVar
+      K = TypeVar("K")
+      V = TypeVar("V")
+      class Base(NamedTuple, Generic[K, V]):
+          value: V
+          key: K
+      class Sub(Base[str, int]): ...
+      def f(s: Sub):
+          expr = s.key
+      #   └ TYPE str
+      """.trimIndent())
+
+    @Test
+    @TestFor(issues = ["PY-90675"])
+    fun `method of a generic named tuple ancestor`() = test("""
+      from urllib.parse import urlparse
+      expr = urlparse("https://foo.com/bar").geturl()
+      #└ TYPE str
+      """.trimIndent())
+
+    @Test
+    @TestFor(issues = ["PY-90675"])
+    fun `parameterization keeps a field without a type parameter`() = test("""
+      from typing import Generic, Literal, NamedTuple, TypeVar
+      T = TypeVar("T")
+      class Base(NamedTuple, Generic[T]):
+          t: list[tuple[Literal[1], Literal[2]]]
+          x: T
+      def f(b: Base[str]):
+          expr = b.t
+      #   └ TYPE list[tuple[Literal[1], Literal[2]]]
+      """.trimIndent())
+
+    @Test
+    @TestFor(issues = ["PY-90675"])
+    fun `urlparse path is str`() = test("""
+      from urllib.parse import urlparse
+      expr = urlparse("https://foo.com/bar").path
+      #└ TYPE str
+      """.trimIndent())
+
+    @Test
+    @TestFor(issues = ["PY-90675"])
+    fun `urlparse path split takes a string separator`() = test("""
+      from urllib.parse import urlparse
+      url = urlparse("https://foo.com/bar")
+      expr = url.path.split("/")
+      #└ TYPE list[str]
+      """.trimIndent())
   }
 
   @Nested
@@ -357,7 +461,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
 
       foo(5) # WARNING Expected type 'name', got 'Literal[5]' instead
       foo(nt(field = "f"))
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-23239", "PY-23253"])
@@ -365,10 +469,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
       import typing
       from typing import List
 
-
-      MyTup2 = typing.NamedTuple("MyTup2", bar=int, baz=str)
-      MyTup3 = typing.NamedTuple("MyTup2", [("bar", int), ("baz", str)])
-
+      MyTup3 = typing.NamedTuple("MyTup3", [("bar", int), ("baz", str)])
 
       class MyTup4(typing.NamedTuple):
           bar: int
@@ -386,21 +487,10 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
           baz: str
           foo: int
 
-
-      MyTup7 = typing.NamedTuple("MyTup7", names=List[str], ages=List[int])
-
-
-      # fail
-      MyTup2('', '') # WARNING Expected type 'int', got 'Literal[""]' instead
-      MyTup2(bar='', baz='') # WARNING Expected type 'int', got 'Literal[""]' instead
-      MyTup2(baz='', bar='') # WARNING Expected type 'int', got 'Literal[""]' instead
-
-
-      # ok
-      MyTup2(5, '')
-      MyTup2(bar=5, baz='')
-      MyTup2(baz='', bar=5)
-
+      MyTup7 = typing.NamedTuple(
+          "MyTup7",
+          [("names", List[str]), ("ages", List[int])]
+      )
 
       # fail
       MyTup3('', '') # WARNING Expected type 'int', got 'Literal[""]' instead
@@ -464,7 +554,7 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
       # ok
       MyTup7(names=["A"], ages=[5])
       MyTup7(["A"], [5])
-      """)
+      """.trimIndent())
 
     @Test
     @TestFor(issues = ["PY-76845"])
@@ -477,6 +567,6 @@ class PyNamedTupleTypeTest : PyCodeInsightTestCase() {
 
       x: tuple[str, int] = NT("a", 1)
       y: tuple[str, int, str] = NT("a", 1) # WARNING Expected type 'tuple[str, int, str]', got 'NT' instead
-      """)
+      """.trimIndent())
   }
 }

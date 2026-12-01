@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 @file:Suppress("DEPRECATION", "removal")
 
 package com.jetbrains.python.packaging.management
@@ -15,10 +15,16 @@ import com.intellij.openapi.module.Module
 import com.intellij.openapi.progress.runBlockingMaybeCancellable
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.projectRoots.Sdk
-import com.intellij.openapi.util.Key
+import com.intellij.openapi.util.io.FileUtil
+import com.intellij.platform.eel.EelApi
+import com.intellij.platform.util.coroutines.childScope
 import com.intellij.psi.PsiFile
+import com.intellij.python.pyproject.PyDependencyGroup
+import com.intellij.python.pyproject.model.spi.ProjectName
+import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.python.sdk.backend.getSdkAPI
+import com.intellij.python.sdk.backend.pythonInterpreterWithoutDetection
 import com.intellij.serviceContainer.AlreadyDisposedException
-import com.intellij.util.cancelOnDispose
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.messages.Topic
@@ -38,33 +44,39 @@ import com.jetbrains.python.packaging.common.loadInstalledPackagesMetadata
 import com.jetbrains.python.packaging.packageRequirements.DependencyTreeProvider
 import com.jetbrains.python.packaging.packageRequirements.FlatPackageStructureNode
 import com.jetbrains.python.packaging.packageRequirements.PackageStructureNode
+import com.jetbrains.python.packaging.requirementsTxt.PythonRequirementTxtSdkUtils
 import com.jetbrains.python.packaging.utils.PyPackageCoroutine
 import com.jetbrains.python.requirements.PyDependenciesFile
 import com.jetbrains.python.requirements.PyDependenciesFileProvider
-import com.jetbrains.python.sdk.PythonSdkAdditionalData
 import com.jetbrains.python.sdk.PythonSdkType
 import com.jetbrains.python.sdk.associatedModuleDir
 import com.jetbrains.python.sdk.isReadOnly
+import com.jetbrains.python.sdk.pySdkAdditionalData
 import com.jetbrains.python.sdk.readOnlyErrorMessage
 import com.jetbrains.python.sdk.refreshPaths
+import java.nio.file.Path
+import java.util.SequencedMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.CheckReturnValue
 import org.jetbrains.annotations.Nls
-import java.nio.file.Path
-import java.util.SequencedMap
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.cancellation.CancellationException
 
 
 /**
@@ -74,34 +86,69 @@ import kotlin.coroutines.cancellation.CancellationException
 @ApiStatus.Experimental
 abstract class PythonPackageManager @ApiStatus.Internal constructor(
   val project: Project,
-  val sdk: Sdk,
-) : Disposable.Default {
+  /** The interpreter whose environment this manager manages. */
+  @ApiStatus.Internal
+  val interpreter: PythonInterpreter,
+) : Disposable {
+  /** For a subclass that still has only an [Sdk]. It does not detect the environment. */
+  @Deprecated("Pass a PythonInterpreter")
+  @ApiStatus.Internal
+  constructor(project: Project, sdk: Sdk) : this(project, @Suppress("DEPRECATION") sdk.pythonInterpreterWithoutDetection())
+
+  /** The SDK of [interpreter], for the callers that still use an SDK API. */
+  @Suppress("DEPRECATION")
+  val sdk: Sdk get() = interpreter.getSdkAPI()
+
   /**
    * Whether this manager has an explicit list of top-level dependencies (e.g. from pyproject.toml).
    * When true, only packages from [listDeclaredPackagesCached] are treated as "declared" in the UI,
    * and the rest are shown as transitive.
    * When false (default), all installed packages are considered declared.
    */
-  internal open val installedPackagesIncludeTransitive: Boolean = false
+  @ApiStatus.Internal
+  open val installedPackagesIncludeTransitive: Boolean = false
+
+  /**
+   * Whether this manager is still the one for its [sdk]. [PythonPackageManager.forSdk] replaces a manager that says no.
+   * The default is yes. A manager whose class the stored data of the SDK selects answers from that data.
+   */
+  @ApiStatus.Internal
+  open fun matchesSdk(): Boolean = true
 
   @get:ApiStatus.Internal
   protected abstract val dependenciesFilesRelativePaths: List<Path>
 
-  val isInstalledPackagesLoaded: Boolean
-    @ApiStatus.Internal
-    get() = installedPackages != null
+  /**
+   * Lifetime of every coroutine this manager starts. A child of the packaging scope of the project.
+   */
+  @ApiStatus.Internal
+  protected val managerScope: CoroutineScope = PyPackageCoroutine.getScope(project).childScope("PythonPackageManager for ${sdk.name}")
 
   private val isInited = AtomicBoolean(false)
   private val packageReloadMutex = Mutex()
 
   private val dependencyCache = DependencyCache()
 
-  private val initializationJob = PyPackageCoroutine.launch(project,
-                                                            NON_INTERACTIVE_ROOT_TRACE_CONTEXT + ModalityState.any().asContextElement(),
-                                                            start = CoroutineStart.LAZY) {
+  private val initializationJob = managerScope.launch(
+    NON_INTERACTIVE_ROOT_TRACE_CONTEXT + ModalityState.any().asContextElement(),
+    start = CoroutineStart.LAZY,
+  ) {
     initInstalledPackages()
-  }.also {
-    it.cancelOnDispose(this)
+  }
+
+  /**
+   * Cancels [this] together with [managerScope]. Use it for a job that this manager did not start itself.
+   */
+  @ApiStatus.Internal
+  protected fun <T : Job> T.cancelWithManager(): T = also { job ->
+    managerScope.coroutineContext.job.invokeOnCompletion { job.cancel() }
+  }
+
+  @ApiStatus.Internal
+  override fun dispose() {
+    // Not inherited from Disposable.Default: the scope's parent is the project, so without this it would outlive
+    // the manager and keep running work for an SDK that is already gone.
+    managerScope.cancel()
   }
 
 
@@ -117,12 +164,16 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
   @Volatile
   private var installedPackagesMetadata: Map<PyPackageName, PythonPackageMetadata> = emptyMap()
 
-  @ApiStatus.Internal
-  internal open val treeProvider: DependencyTreeProvider? = null
+  @Volatile
+  private var installedPackagesMetadataLoad: Deferred<Map<PyPackageName, PythonPackageMetadata>> = CompletableDeferred(emptyMap())
 
-  internal abstract val repositoryManager: PythonRepositoryManager
+  @get:ApiStatus.Internal
+  open val treeProvider: DependencyTreeProvider? = null
 
-  @ApiStatus.Internal
+  @get:ApiStatus.Internal
+  abstract val repositoryManager: PythonRepositoryManager
+
+  @get:ApiStatus.Internal
   open val dependenciesExporter: DependenciesExporter? = null
 
   @ApiStatus.Internal
@@ -134,17 +185,17 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
     return reloadPackages()
   }
 
-  @ApiStatus.Internal
   internal suspend fun installPackage(
     installRequest: PythonPackageInstallRequest,
     options: List<String> = emptyList(),
     module: Module? = null,
+    dependencyGroup: PyDependencyGroup? = null,
   ): PyResult<List<PythonPackage>> {
     if (sdk.isReadOnly) {
       return PyResult.localizedError(sdk.readOnlyErrorMessage)
     }
     waitForInit()
-    installPackageCommand(installRequest, options, module).getOr { return it }
+    installPackageCommand(installRequest, options, module, dependencyGroup).getOr { return it }
 
     return reloadPackages()
   }
@@ -161,7 +212,11 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
   }
 
   @ApiStatus.Internal
-  suspend fun uninstallPackage(vararg packages: String, workspaceMember: PyWorkspaceMember? = null): PyResult<List<PythonPackage>> {
+  suspend fun uninstallPackage(
+    vararg packages: String,
+    workspaceMember: PyWorkspaceMember? = null,
+    dependencyGroup: PyDependencyGroup? = null,
+  ): PyResult<List<PythonPackage>> {
     if (sdk.isReadOnly) {
       return PyResult.localizedError(sdk.readOnlyErrorMessage)
     }
@@ -172,13 +227,19 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
     waitForInit()
 
     val normalizedPackagesNames = packages.map { PyPackageName.normalizePackageName(it) }
-    uninstallPackageCommand(*normalizedPackagesNames.toTypedArray(), workspaceMember = workspaceMember).getOr { return it }
+    uninstallPackageCommand(*normalizedPackagesNames.toTypedArray(),
+                            workspaceMember = workspaceMember,
+                            dependencyGroup = dependencyGroup).getOr { return it }
     return reloadPackages()
   }
 
   @ApiStatus.Internal
   open suspend fun reloadPackages(): PyResult<List<PythonPackage>> {
     treeProvider?.invalidateCache()
+    // [dependencyCache] is keyed by the modification stamp of each dependency file, so a sync that
+    // writes only a lock file does not change that key. Without this the manager keeps a failure
+    // that the sync just fixed (PY-90174).
+    dependencyCache.invalidate()
     return loadPackagesImpl(isInit = false)
   }
 
@@ -193,18 +254,20 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
     // must complete atomically even if the caller is cancelled.
     withContext(NonCancellable) {
       this@PythonPackageManager.installedPackages = packages
+      // Replaced before `packagesChanged`, so a listener that reads the metadata awaits the new package list.
+      installedPackagesMetadataLoad = managerScope.async(NON_INTERACTIVE_ROOT_TRACE_CONTEXT) {
+        // A load that a newer reload replaced must not overwrite the newer snapshot.
+        loadMetadata(packages).also { if (installedPackages === packages) installedPackagesMetadata = it }
+      }
 
       ApplicationManager.getApplication().messageBus.apply {
-        syncPublisher(PACKAGE_MANAGEMENT_TOPIC).packagesChanged(sdk)
+        syncPublisher(PACKAGE_MANAGEMENT_TOPIC).packagesChanged(interpreter)
         syncPublisher(PyPackageManager.PACKAGE_MANAGER_TOPIC).packagesRefreshed(sdk)
       }
 
-      PyPackageCoroutine.launch(project, NON_INTERACTIVE_ROOT_TRACE_CONTEXT) {
+      managerScope.launch(NON_INTERACTIVE_ROOT_TRACE_CONTEXT) {
         reloadOutdatedPackages()
-      }.cancelOnDispose(this@PythonPackageManager)
-      PyPackageCoroutine.launch(project, NON_INTERACTIVE_ROOT_TRACE_CONTEXT) {
-        reloadInstalledPackagesMetadata()
-      }.cancelOnDispose(this@PythonPackageManager)
+      }
 
       if (!isInit) {
         refreshPaths(project, sdk)
@@ -261,13 +324,26 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
   /**
    * Returns Core Metadata (PEP 643) read from `<dist-info>/METADATA` for every package
    * installed in the active interpreter, keyed by PEP 503-normalized name. Lifecycle mirrors
-   * `outdatedPackages`: the snapshot is rebuilt by [reloadInstalledPackagesMetadata] each time
-   * `loadPackagesImpl` observes a package-list change, in a single helper invocation.
+   * `outdatedPackages`: `loadPackagesImpl` rebuilds the snapshot in the background each time it
+   * observes a package-list change, in a single helper invocation.
+   *
+   * Does not wait for that rebuild, so right after a change the result can be empty or belong to
+   * the previous package list. Use [awaitInstalledPackagesMetadata] when it must match [listInstalledPackages].
    */
   @ApiStatus.Internal
   suspend fun listInstalledPackagesMetadata(): Map<PyPackageName, PythonPackageMetadata> {
     waitForInit()
     return listInstalledPackagesMetadataSnapshot()
+  }
+
+  /**
+   * Same as [listInstalledPackagesMetadata], but waits for the metadata load of the current
+   * package list, so the result belongs to the same package list as [listInstalledPackages].
+   */
+  @ApiStatus.Internal
+  suspend fun awaitInstalledPackagesMetadata(): Map<PyPackageName, PythonPackageMetadata> {
+    waitForInit()
+    return installedPackagesMetadataLoad.await()
   }
 
   @ApiStatus.Internal
@@ -283,27 +359,22 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
     }.getOrNull() ?: emptyList()
 
     val packageMap = loadedPackages.associateBy { it.name }
-    if (outdatedPackages == packageMap)
-      return
+    if (outdatedPackages == packageMap) return
 
     outdatedPackages = packageMap
     ApplicationManager.getApplication().messageBus.apply {
-      syncPublisher(PACKAGE_MANAGEMENT_TOPIC).outdatedPackagesChanged(sdk)
+      syncPublisher(PACKAGE_MANAGEMENT_TOPIC).outdatedPackagesChanged(interpreter)
     }
   }
 
   /**
-   * Mirror of [reloadOutdatedPackages]: rebuilds [installedPackagesMetadata] from the helper's
-   * single-shot dump of every installed distribution's METADATA file. Skipped silently when
-   * there are no installed packages so a fresh / mock SDK doesn't pay the helper-startup cost.
+   * Reads the helper's single-shot dump of every installed distribution's METADATA file. Skipped
+   * silently when there are no installed packages so a fresh / mock SDK doesn't pay the helper-startup cost.
    */
-  private suspend fun reloadInstalledPackagesMetadata() {
-    if (listInstalledPackagesSnapshot().isEmpty()) {
-      installedPackagesMetadata = emptyMap()
-      return
-    }
+  private suspend fun loadMetadata(packages: List<PythonPackage>): Map<PyPackageName, PythonPackageMetadata> {
+    if (packages.isEmpty()) return emptyMap()
 
-    installedPackagesMetadata = sdk.loadInstalledPackagesMetadata().onFailure {
+    return sdk.loadInstalledPackagesMetadata().onFailure {
       thisLogger().warn("Failed to load installed package metadata $it")
     }.getOrNull() ?: emptyMap()
   }
@@ -325,19 +396,19 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
    */
   @ApiStatus.Internal
   @CheckReturnValue
-  internal abstract suspend fun installPackageCommand(
+  abstract suspend fun installPackageCommand(
     installRequest: PythonPackageInstallRequest,
     options: List<String>,
     module: Module? = null,
+    dependencyGroup: PyDependencyGroup? = null,
   ): PyResult<Unit>
 
   @ApiStatus.Internal
   @CheckReturnValue
-  internal open suspend fun installPackageDetachedCommand(
+  open suspend fun installPackageDetachedCommand(
     installRequest: PythonPackageInstallRequest,
     options: List<String>,
-  ): PyResult<Unit> =
-    installPackageCommand(installRequest, options)
+  ): PyResult<Unit> = installPackageCommand(installRequest, options)
 
   @ApiStatus.Internal
   @CheckReturnValue
@@ -348,6 +419,7 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
   protected abstract suspend fun uninstallPackageCommand(
     vararg pythonPackages: String,
     workspaceMember: PyWorkspaceMember? = null,
+    dependencyGroup: PyDependencyGroup? = null,
   ): PyResult<Unit>
 
   @ApiStatus.Internal
@@ -370,6 +442,19 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
    */
   @ApiStatus.Internal
   open suspend fun getPackageTree(): PackageStructureNode = FlatPackageStructureNode
+
+  /**
+   * Returns workspace support if this manager supports multi-project workspaces or dependency groups,
+   * `null` otherwise.
+   */
+  @get:ApiStatus.Internal
+  open val workspaceSupport: PythonWorkspaceSupport? get() = null
+
+  /**
+   * CLI tools exposed by this manager, used for command-mode completion and dispatch in the install dialog.
+   */
+  @ApiStatus.Internal
+  open fun getCliSpecs(eelApi: EelApi): List<PythonManagerCliSpec> = emptyList()
 
   /**
    * Lists project top-level (declared) dependencies with caching based on dependency file modification time.
@@ -396,14 +481,15 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
 
   @ApiStatus.Internal
   suspend fun getRootDependenciesFile(): PyDependenciesFile? {
-    val baseDir = sdk.associatedModuleDir ?: return null
-    val persistedRelative = (sdk.sdkAdditionalData as? PythonSdkAdditionalData)?.requiredTxtPath?.toString()
-    val virtualFile = if (persistedRelative != null) {
-      baseDir.findFileByRelativePath(persistedRelative)
+    val virtualFile = if (sdk.pySdkAdditionalData.requirementsPath != null) {
+      // An explicitly stored path wins over (and does not fall back to) the manager-specific defaults.
+      PythonRequirementTxtSdkUtils.resolvePersistedRequirementsFile(sdk)
     }
     else {
-      dependenciesFilesRelativePaths.firstNotNullOfOrNull { path ->
-        baseDir.findFileByRelativePath(path.toString())
+      sdk.associatedModuleDir?.let { baseDir ->
+        dependenciesFilesRelativePaths.firstNotNullOfOrNull { path ->
+          baseDir.findFileByRelativePath(FileUtil.toSystemIndependentName(path.toString()))
+        }
       }
     }
     return virtualFile?.let { PyDependenciesFileProvider.resolve(it) }
@@ -435,8 +521,7 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
 
   private suspend fun initInstalledPackages() {
     try {
-      if (isInited.getAndSet(true))
-        return
+      if (isInited.getAndSet(true)) return
       if (!PythonSdkType.isMock(sdk)) {
         loadPackagesImpl(isInit = true)
       }
@@ -475,18 +560,22 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
     /** Serializes refreshes so two concurrent callers don't both spawn redundant computes. */
     private val refreshMutex = Mutex()
 
+    /** The dependency files of the latest refresh. Outlives the [entry] that [invalidate] drops. */
+    @Volatile
+    private var trackedFiles: List<PyDependenciesFile> = emptyList()
+
     init {
       // Drive [DaemonCodeAnalyzer.restart] off the cache's call chain so the restart never
       // runs synchronously on the thread that completed the underlying deferred. `drop(1)`
       // skips the StateFlow's initial replay so manager construction doesn't trigger a
       // spurious restart for the still-empty snapshot.
-      PyPackageCoroutine.launch(project, NON_INTERACTIVE_ROOT_TRACE_CONTEXT) {
+      managerScope.launch(NON_INTERACTIVE_ROOT_TRACE_CONTEXT) {
         snapshot.drop(1).collect {
           if (!project.isDisposed) {
             DaemonCodeAnalyzer.getInstance(project).restart("PythonPackageManager.declaredPackagesChanged")
           }
         }
-      }.cancelOnDispose(this@PythonPackageManager)
+      }
     }
 
     /**
@@ -509,13 +598,14 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
         CompletableDeferred(value = null)
       }
       else {
-        PyPackageCoroutine.getScope(project).async(NON_INTERACTIVE_ROOT_TRACE_CONTEXT, start = CoroutineStart.LAZY) {
+        managerScope.async(NON_INTERACTIVE_ROOT_TRACE_CONTEXT, start = CoroutineStart.LAZY) {
           listDeclaredPackages()
         }
       }
 
       val newEntry = Entry(filesWithStamps, deferred).also {
         this.entry = it
+        this.trackedFiles = filesWithStamps.keys.toList()
       }
 
       deferred.invokeOnCompletion { cause ->
@@ -530,17 +620,23 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
     /** Refreshes if needed and awaits the entry's deferred; `await()` starts the LAZY async on first call. */
     suspend fun awaitLatest(): PyResult<List<PythonPackage>>? = ensureFreshEntry().deferred.await()
 
+    /** Forces the next [awaitLatest] to recompute, whatever the dependency files' stamps say. */
+    fun invalidate() {
+      entry = null
+    }
+
     /**
-     * Non-blocking view of the dependency files the latest cache entry tracks (root plus, e.g., uv
+     * Non-blocking view of the dependency files the latest refresh tracks (root plus, e.g., uv
      * workspace members). Empty until the cache has been seeded by [initInstalledPackages] or a
-     * [listDeclaredPackagesCached] refresh.
+     * [listDeclaredPackagesCached] refresh. An [invalidate] keeps it, so the surfaces gated on
+     * [tracksDependencyFile] stay available after a reload.
      */
-    fun trackedFilesSnapshot(): List<PyDependenciesFile> = entry?.files?.keys?.toList().orEmpty()
+    fun trackedFilesSnapshot(): List<PyDependenciesFile> = trackedFiles
 
     /**
      * [files] is the `(file -> modification stamp)` cache key; [deferred] is the
      * `listDeclaredPackages` result (pre-completed `CompletableDeferred(null)` when there
-     * are no files, otherwise a `LAZY` async on [PyPackageCoroutine.getScope]).
+     * are no files, otherwise a `LAZY` async on [managerScope]).
      */
     private inner class Entry(
       val files: SequencedMap<PyDependenciesFile, Long>,
@@ -549,16 +645,31 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
   }
 
   companion object {
+    /**
+     * [forPythonInterpreter] for a caller that holds only an [Sdk].
+     *
+     * It does not detect the environment, so the manager it returns has an incomplete interpreter. The packaging code and
+     * its UI do not call it any more. The other callers move to [forPythonInterpreter] in a follow-up change, one change
+     * per owner, so each owner reviews their own part: the LSP tools, the type engine, Jupyter, AI Assistant, Qodana,
+     * Aqua, marimo, dbt and django-core. [PythonPackageManagerUI.forSdk] stays until then for the same callers. This
+     * function is removed with the last of them.
+     */
+    @Deprecated("Pass a PythonInterpreter to forPythonInterpreter. Get it from the project structure or with pythonInterpreterAsync.")
     @Throws(AlreadyDisposedException::class)
     fun forSdk(project: Project, sdk: Sdk): PythonPackageManager {
-      val pythonPackageManagerService = project.service<PythonPackageManagerService>()
-      return pythonPackageManagerService.forSdk(project, sdk)
+      @Suppress("DEPRECATION") // This is the one bridge from an SDK to a package manager.
+      return forPythonInterpreter(project, sdk.pythonInterpreterWithoutDetection())
     }
+
+    /** The manager of the environment [interpreter] runs in. */
+    @ApiStatus.Internal
+    @Throws(AlreadyDisposedException::class)
+    fun forPythonInterpreter(project: Project, interpreter: PythonInterpreter): PythonPackageManager =
+      project.service<PythonPackageManagerService>().forPythonInterpreter(project, interpreter)
 
     @Topic.AppLevel
     val PACKAGE_MANAGEMENT_TOPIC: Topic<PythonPackageManagementListener> =
       Topic(PythonPackageManagementListener::class.java, Topic.BroadcastDirection.TO_DIRECT_CHILDREN)
-    val RUNNING_PACKAGING_TASKS: Key<Boolean> = Key.create("PyPackageRequirementsInspection.RunningPackagingTasks")
 
     @ApiStatus.Internal
     data class PackageManagerErrorMessage(
@@ -574,10 +685,24 @@ abstract class PythonPackageManager @ApiStatus.Internal constructor(
  * Returns null by default — this manager doesn't support dependency extraction.
  */
 @ApiStatus.Internal
-@RequiresBackgroundThread
+@RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
 fun PythonPackageManager.listDeclaredPackagesAsync(): List<PythonPackage>? = runBlockingMaybeCancellable {
   listDeclaredPackagesCached()
 }?.getOrNull()
+
+/**
+ * Lists installed packages, awaiting initial loading if necessary.
+ *
+ * Use this from non-suspending background contexts (e.g. inspection visitors) instead of
+ * [PythonPackageManager.listInstalledPackagesSnapshot] when freshness matters — the snapshot
+ * may be stale or empty before the initial reload finishes, which causes false-positive
+ * "requirement is not satisfied" diagnostics right after PPTW package operations
+ * (PY-89774).
+ */
+@RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
+internal fun PythonPackageManager.listInstalledPackagesAsync(): List<PythonPackage> = runBlockingMaybeCancellable {
+  listInstalledPackages()
+}
 
 @ApiStatus.Internal
 @JvmInline
@@ -588,6 +713,33 @@ value class PyWorkspaceMember(val name: String)
  */
 @ApiStatus.Internal
 interface DependenciesExporter {
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun export(file: PsiFile)
+}
+
+/**
+ * Workspace support for package managers that handle multi-project workspaces (e.g. uv)
+ * or dependency groups (e.g. Poetry).
+ *
+ * Obtain via [PythonPackageManager.workspaceSupport]; `null` for managers without workspace support.
+ */
+@ApiStatus.Internal
+interface PythonWorkspaceSupport {
+  /**
+   * Returns workspace members for multi-project workspaces.
+   * Single-project managers with dependency group support return a list with just [projectName].
+   */
+  suspend fun getWorkspaceMembers(projectName: ProjectName): List<PyWorkspaceMember>
+
+  /**
+   * Returns dependency groups per workspace member.
+   * Each key is a workspace member, each value is the list of dependency groups from that member's pyproject.toml.
+   */
+  suspend fun getDependencyGroups(projectName: ProjectName): Map<PyWorkspaceMember, List<PyDependencyGroup>> = emptyMap()
+
+  /**
+   * Resolves the IntelliJ [Module] that corresponds to the given workspace member.
+   * Returns null if the mapping cannot be determined (e.g. single-project managers).
+   */
+  suspend fun resolveModule(member: PyWorkspaceMember): Module? = null
 }

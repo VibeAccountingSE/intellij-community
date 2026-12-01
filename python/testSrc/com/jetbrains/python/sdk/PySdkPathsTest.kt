@@ -17,9 +17,10 @@ import com.intellij.openapi.roots.OrderRootType
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.util.registry.Registry
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.python.venv.sdk.flavors.VirtualEnvSdkFlavor
 import com.intellij.testFramework.ApplicationRule
 import com.intellij.testFramework.IndexingTestUtil
 import com.intellij.testFramework.PlatformTestUtil
@@ -27,10 +28,12 @@ import com.intellij.testFramework.VfsTestUtil
 import com.intellij.testFramework.assertions.Assertions.assertThat
 import com.intellij.testFramework.replaceService
 import com.intellij.testFramework.rules.ProjectModelRule
-import com.jetbrains.python.PythonMockSdk
+import com.jetbrains.python.tools.sdkTools.PythonMockSdk
 import com.jetbrains.python.PythonPluginDisposable
 import com.jetbrains.python.psi.LanguageLevel
 import com.jetbrains.python.psi.PyUtil
+import com.jetbrains.python.sdk.flavors.PyFlavorAndData
+import com.jetbrains.python.sdk.flavors.PyFlavorData
 import com.jetbrains.python.sdk.legacy.PythonSdkUtil
 import org.jdom.Element
 import org.jetbrains.annotations.NotNull
@@ -92,7 +95,17 @@ internal class PySdkPathsTest {
       module.pythonSdk = it
     }
 
-    runWriteActionAndWait { sdk.pySdkAdditionalData }.apply { setAddedPathsFromVirtualFiles(setOf(moduleRoot)) }
+    // Associated like its sibling `sysPathEntryIsModuleRoot`, because `updateSdkPaths` classifies a path against the
+    // roots of the module the SDK names, and a mock SDK names none.
+    sdk.associateWith(moduleRoot)
+    // Committed through the modificator, so the next commit of this SDK keeps the path. Written in place it was
+    // dropped by whichever commit came first, and this test then passed because nothing was left to classify.
+    runWriteActionAndWait {
+      sdk.sdkModificator.apply {
+        (sdkAdditionalData as PythonSdkAdditionalData).setAddedPathsFromVirtualFiles(setOf(moduleRoot))
+        commitChanges()
+      }
+    }
 
     updateSdkPaths(sdk)
 
@@ -111,6 +124,7 @@ internal class PySdkPathsTest {
     sdk.putUserData(PythonSdkType.MOCK_SYS_PATH_KEY, listOf(sdk.homePath, moduleRoot.path))
 
     mockPythonPluginDisposable()
+    sdk.associateWith(moduleRoot)
     updateSdkPaths(sdk)
 
     checkRoots(sdk, module, listOf(moduleRoot), emptyList())
@@ -136,7 +150,10 @@ internal class PySdkPathsTest {
       sdk.pySdkAdditionalData
 
       sdk.sdkModificator.apply {
-        (sdkAdditionalData as PythonSdkAdditionalData).setAddedPathsFromVirtualFiles(setOf(userAddedPath))
+        (sdkAdditionalData as PythonSdkAdditionalData).apply {
+          associatedModulePath = moduleRoot.path
+          setAddedPathsFromVirtualFiles(setOf(userAddedPath))
+        }
         commitChanges()
       }
     }
@@ -170,6 +187,7 @@ internal class PySdkPathsTest {
     sdk.putUserData(PythonSdkType.MOCK_SYS_PATH_KEY, listOf(sdk.homePath, entryPath.path))
 
     mockPythonPluginDisposable()
+    sdk.associateWith(moduleRoot)
     updateSdkPaths(sdk)
     checkRoots(sdk, module, listOf(moduleRoot, entryPath), emptyList())
 
@@ -251,6 +269,7 @@ internal class PySdkPathsTest {
     sdk.putUserData(PythonSdkType.MOCK_SYS_PATH_KEY, listOf(sdk.homePath, entryPath1.path, entryPath2.path))
 
     mockPythonPluginDisposable()
+    sdk.associateWith(moduleRoot1)
     updateSdkPaths(sdk)
 
     checkRoots(sdk, module1, listOf(moduleRoot1, entryPath1), emptyList())
@@ -308,7 +327,10 @@ internal class PySdkPathsTest {
           // Simulate an old SDK that had remote additional data from a previous IDE version that doesn't exist anymore
           // and one of non-local home paths
           homePath = remotePath
-          sdkAdditionalData = PythonSdkAdditionalData()
+          sdkAdditionalData = PythonSdkAdditionalData(
+            PyFlavorAndData(PyFlavorData.Empty, VirtualEnvSdkFlavor.getInstance()),
+            projectModel.projectRootDir
+          )
           commitChanges()
         }
       }
@@ -319,6 +341,40 @@ internal class PySdkPathsTest {
 
       assertThat(sdk.sdkAdditionalData).isInstanceOf(PyInvalidSdk::class.java)
       assertThat(sdk.pySdkAdditionalData).isInstanceOf(PyInvalidSdk::class.java)
+    }
+  }
+
+  /**
+   * PY-93451: an SDK on an eel has a UNC home path. [PythonSdkType.loadAdditionalData] must keep its data
+   * when `python.eel.native` is off, because the IDE saves [PyInvalidSdk] as empty data.
+   */
+  @Test
+  fun eelSdkIsNotInvalidWhenEelNativeModeIsOff() {
+    mockPythonPluginDisposable()
+    Registry.get("python.eel.native").setValue(false, projectModel.project)
+    val sdkType = PythonSdkType.getInstance()
+
+    for (eelPath in listOf(
+      "\\\\wsl$\\Ubuntu\\home\\user\\venv\\bin\\python",
+      "//wsl.localhost/Ubuntu/home/user/venv/bin/python",
+    )) {
+      val sdk = ProjectJdkTable.getInstance().createSdk("WSL SDK", sdkType) as ProjectJdkImpl
+      runWriteActionAndWait {
+        sdk.sdkModificator.apply {
+          homePath = eelPath
+          sdkAdditionalData = PythonSdkAdditionalData(
+            PyFlavorAndData(PyFlavorData.Empty, VirtualEnvSdkFlavor.getInstance()),
+            projectModel.projectRootDir
+          )
+          commitChanges()
+        }
+      }
+      val element = Element("jdk")
+      sdk.writeExternal(element)
+      sdk.readExternal(element)
+
+      assertThat(sdk.sdkAdditionalData).describedAs(eelPath).isNotInstanceOf(PyInvalidSdk::class.java)
+      assertThat((sdk.sdkAdditionalData as PythonSdkAdditionalData).flavor).describedAs(eelPath).isEqualTo(VirtualEnvSdkFlavor.getInstance())
     }
   }
 
@@ -351,11 +407,40 @@ internal class PySdkPathsTest {
 
     updateSdkPaths(sdk)
 
-    val skeletonsDir = LocalFileSystem.getInstance().refreshAndFindFileByPath(PythonSdkUtil.getSkeletonsPath(sdk)!!)
+    val skeletonsDir = StandardFileSystems.local().refreshAndFindFileByPath(PythonSdkUtil.getSkeletonsPath(sdk)!!)
     assertThat(skeletonsDir).describedAs("SDK skeletons directory should exist after the update").isNotNull
     assertThat(sdk.rootProvider.getFiles(OrderRootType.CLASSES))
       .describedAs("SDK-owned skeletons root under a content root must not be dropped (PY-90400)")
       .contains(skeletonsDir)
+  }
+
+  /**
+   * PY-86494: with the update triggered by a `null` project (the synchronous creation/headless path), the updater
+   * must classify the owner's project-local entry via the SDK's own `associatedModulePath` — not the triggering
+   * project — and, since the owning project is open, transfer it as a source root instead of committing it as an
+   * SDK CLASSES (library) root (which moved the library root off `.venv` onto the project folder). Mirrors
+   * [sysPathEntryInModuleAndSdkInModuleButEntryNotInSdk], but triggered with no project.
+   */
+  @Test
+  fun projectLocalSysPathEntryIsResolvedViaAssociationWithoutTriggeringProject() {
+    val (module, moduleRoot) = createModule()
+
+    val sdkPath = createVenvStructureInModule(moduleRoot).path
+    val entryPath = createSubdir(moduleRoot)
+
+    val sdk = PythonMockSdk.create(sdkPath).also {
+      registerSdk(it)
+      module.pythonSdk = it
+    }
+    sdk.putUserData(PythonSdkType.MOCK_SYS_PATH_KEY, listOf(sdk.homePath, entryPath.path))
+
+    mockPythonPluginDisposable()
+    sdk.associateWith(moduleRoot)
+
+    PythonSdkUpdater.updateVersionAndPathsSynchronouslyAndScheduleRemaining(sdk, null)
+    ApplicationManager.getApplication().invokeAndWait { PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue() }
+
+    checkRoots(sdk, module, moduleRoots = listOf(moduleRoot, entryPath), sdkRoots = emptyList())
   }
 
   private fun registerSdk(it: Sdk) {
@@ -364,9 +449,19 @@ internal class PySdkPathsTest {
     }
   }
 
+  /** Associates the SDK with a module directory, as venv/uv SDK creation does; the updater keys project-local classification off it. */
+  private fun Sdk.associateWith(moduleDir: VirtualFile) {
+    runWriteActionAndWait {
+      sdkModificator.apply {
+        (sdkAdditionalData as PythonSdkAdditionalData).associatedModulePath = moduleDir.path
+        commitChanges()
+      }
+    }
+  }
+
   private fun createModule(name: String = "module"): Pair<Module, VirtualFile> {
-    val moduleRoot = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(
-      FileUtil.createTempDirectory("my", "project", false)
+    val moduleRoot = StandardFileSystems.local().refreshAndFindFileByPath(
+      FileUtil.createTempDirectory("my", "project", false).absolutePath
     )!!.also { deleteOnTearDown(it) }
 
     val module = projectModel.createModule(name)
@@ -386,7 +481,7 @@ internal class PySdkPathsTest {
     return runWriteActionAndWait {
       val venv = moduleRoot.createChildDirectory(this, "venv")
 
-      venv.createChildData(this, "pyvenv.cfg")  // see PythonEnvironment.Venv detection
+      venv.createChildData(this, "pyvenv.cfg")  // the marker the venv environment provider looks for
 
       val bin = venv.createChildDirectory(this, "bin")
       // PythonEnvironment.detectPythonEnvironment requires an executable binary.

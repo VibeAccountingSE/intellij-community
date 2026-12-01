@@ -7,6 +7,7 @@ import com.intellij.openapi.observable.util.addMouseHoverListener
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.TextComponentAccessor
+import com.intellij.openapi.ui.ValidationInfo
 import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.ui.AnimatedIcon
@@ -35,34 +36,31 @@ import javax.swing.BorderFactory
 import javax.swing.ComboBoxEditor
 import javax.swing.JComponent
 import javax.swing.JLabel
-import kotlin.io.path.pathString
 
-@VisibleForTesting
-class ComboBoxWithBrowseButtonEditor<P : PathHolder>(
+internal class ComboBoxWithBrowseButtonEditor<P : PathHolder>(
   val comboBox: ComboBox<PythonSelectableInterpreter<P>?>,
   val fileSystem: FileSystem<P>,
   val browseTitle: @NlsContexts.DialogTitle String,
+  private val interpreterValidator: ((PythonSelectableInterpreter<*>) -> ValidationInfo?)? = null,
   onPathSelected: (String) -> Unit,
 ) : ComboBoxEditor {
   private val component = SimpleColoredComponent()
   private val panel: JComponent
   private lateinit var iconLabel: JLabel
-  private var _item: Any? = null
+  private var _item: PythonSelectableInterpreter<*>? = null
   var isBusy: Boolean = false
     private set
 
   @VisibleForTesting
-  val fieldAccessor: TextComponentAccessor<ComboBox<PythonSelectableInterpreter<P>?>> = object : TextComponentAccessor<ComboBox<PythonSelectableInterpreter<P>?>> {
-    override fun getText(component: ComboBox<PythonSelectableInterpreter<P>?>): @NlsSafe String? =
-      when (val p = component.getItemAt(component.selectedIndex)?.homePath ?: return null) {
-        is PathHolder.Eel -> p.path.pathString
-        is PathHolder.Target -> p.pathString
-      }
+  val fieldAccessor: TextComponentAccessor<ComboBox<PythonSelectableInterpreter<P>?>> =
+    object : TextComponentAccessor<ComboBox<PythonSelectableInterpreter<P>?>> {
+      override fun getText(component: ComboBox<PythonSelectableInterpreter<P>?>): @NlsSafe String? =
+        component.getItemAt(component.selectedIndex)?.homePath?.toStringForUI()
 
-    override fun setText(component: ComboBox<PythonSelectableInterpreter<P>?>, text: @NlsSafe String) {
-      onPathSelected(text)
+      override fun setText(component: ComboBox<PythonSelectableInterpreter<P>?>, text: @NlsSafe String) {
+        onPathSelected(text)
+      }
     }
-  }
 
   init {
     panel = panel {
@@ -124,10 +122,12 @@ class ComboBoxWithBrowseButtonEditor<P : PathHolder>(
 
 
   override fun setItem(anObject: Any?) {
-    if (_item == anObject) return
-    _item = anObject
+    val interpreter = anObject as PythonSelectableInterpreter<*>?
+    if (_item == interpreter) return
+    _item = interpreter
     component.clear()
-    component.customizeForPythonInterpreter(isBusy, anObject as? PythonSelectableInterpreter<*>)
+    val validation = if (interpreter != null) interpreterValidator?.invoke(interpreter) else null
+    component.customizeForPythonInterpreter(isBusy, interpreter, validation)
   }
 
   fun setBusy(busy: Boolean) {
@@ -136,8 +136,9 @@ class ComboBoxWithBrowseButtonEditor<P : PathHolder>(
     component.isEnabled = !isBusy
     comboBox.isEnabled = !isBusy
     component.clear()
-    (item as? PythonSelectableInterpreter<*>).takeIf { !busy }.let {
-      component.customizeForPythonInterpreter(busy, it)
+    _item?.takeIf { !busy }.let { interpreter ->
+      val validation = if (interpreter != null) interpreterValidator?.invoke(interpreter) else null
+      component.customizeForPythonInterpreter(busy, interpreter, validation)
     }
   }
 

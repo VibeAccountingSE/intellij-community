@@ -3,6 +3,7 @@ package org.jetbrains.intellij.build
 
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.plus
+import org.jetbrains.intellij.build.productLayout.CommunityProductFragments
 import org.jetbrains.intellij.build.productLayout.CommunityModuleSets
 import org.jetbrains.intellij.build.productLayout.DEFAULT_BUNDLED_PLUGINS
 import org.jetbrains.intellij.build.productLayout.ProductModulesContentSpec
@@ -26,9 +27,10 @@ open class VibeAccountingProperties(
     )
 
     productLayout.bundledPluginModules = DEFAULT_BUNDLED_PLUGINS + persistentListOf(
+      // Java: required by Multi-Project Workspace 263.x (intellij.java.backend)
+      "intellij.java.plugin",
       // AI core
-      "intellij.agent.workbench.plugin",
-      "intellij.mcpserver",
+      "intellij.mcpserver.plugin",
       // File editing support
       "intellij.json",
       "intellij.yaml",
@@ -46,6 +48,10 @@ open class VibeAccountingProperties(
       "intellij.sh.plugin",
     )
 
+    productLayout.pluginLayouts = lazy {
+      getCommunityRepositoryPlugins() + persistentListOf(JavaPluginLayout.javaPlugin())
+    }
+
     productLayout.skipUnresolvedContentModules = true
   }
 
@@ -54,17 +60,21 @@ open class VibeAccountingProperties(
 
   override fun getProductContentDescriptor(): ProductModulesContentSpec =
     productModules {
-      deprecatedInclude("intellij.platform.resources", "META-INF/PlatformLangPlugin.xml")
+      // Java IDE base (platform core, remote servers, Java IDE resources): the bundled Java plugin needs it
+      include(CommunityProductFragments.javaIdeBaseFragment())
       deprecatedInclude("vibe.accounting.customization", "vibe-accounting-extras.xml")
 
-      alias("com.intellij.modules.all")
-
-      embeddedModule("intellij.platform.remoteServers.impl")
+      // Multi-Project Workspace 263.x requires com.intellij.modules.idea and the Java plugin
+      alias("com.intellij.modules.idea")
+      alias("com.intellij.modules.java-capable")
 
       module("intellij.platform.customization.min")
       module("intellij.idea.customization.base")
 
       moduleSet(CommunityModuleSets.ideCommon())
+      // the bundled Compose plugin needs the Compose runtime
+      moduleSet(CommunityModuleSets.composeRuntime())
+      moduleSet(CommunityModuleSets.platformResourceDefaults())
       moduleSet(CommunityModuleSets.rdCommon())
     }
 
@@ -88,7 +98,7 @@ open class VibeAccountingProperties(
   override fun getSystemSelector(
     appInfo: ApplicationInfoProperties,
     buildNumber: String,
-  ): String = "VibeAccounting0.1"
+  ): String = "VibeAccounting0.2"
 
   override fun getBaseArtifactName(
     appInfo: ApplicationInfoProperties,
@@ -99,7 +109,7 @@ open class VibeAccountingProperties(
     appInfo: ApplicationInfoProperties,
   ): String = "vibe-accounting"
 
-  override suspend fun getAdditionalPluginPaths(context: BuildContext): List<Path> = listOf(
+  override fun getAdditionalPluginPaths(context: BuildContext): List<Path> = listOf(
     communityHomeDir.resolve("vibe-accounting/bundled-plugins/ide-workspace"),
   )
 }

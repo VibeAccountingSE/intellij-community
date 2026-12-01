@@ -51,9 +51,11 @@ import java.util.Collections
  * @see PyUnionType.createWeakType
  */
 @ApiStatus.Experimental
-class PyUnsafeUnionType private constructor(members: Collection<PyType?>) : PyCompositeType {
-  override val members: Set<PyType?> = LinkedHashSet(members)
-    get() = Collections.unmodifiableSet<PyType?>(field)
+class PyUnsafeUnionType private constructor(members: Collection<PyType?>) : PyCompositeTypeBase() {
+  override val memberSet: Set<PyType?> = Collections.unmodifiableSet(LinkedHashSet(members))
+
+  override val members: Set<PyType?>
+    get() = memberSet
 
   override fun resolveMember(
     name: String,
@@ -81,7 +83,7 @@ class PyUnsafeUnionType private constructor(members: Collection<PyType?>) : PyCo
       .toTypedArray()
   }
 
-  override val name: @NlsSafe String = members.joinToString(separator = " | ") { it?.name ?: "Any" }
+  override val name: @NlsSafe String = members.joinToString(separator = ", ", prefix = "UnsafeUnion[", postfix = "]") { it?.name ?: "Any" }
 
   override val isBuiltin: Boolean = members.all { it != null && it.isBuiltin }
 
@@ -98,19 +100,6 @@ class PyUnsafeUnionType private constructor(members: Collection<PyType?>) : PyCo
     return visitor.visitPyType(this)
   }
 
-  override fun equals(other: Any?): Boolean {
-    if (this === other) return true
-    if (javaClass != other?.javaClass) return false
-
-    other as PyUnsafeUnionType
-
-    return members == other.members
-  }
-
-  override fun hashCode(): Int {
-    return members.hashCode()
-  }
-
   override fun toString(): String {
     return "PyUnsafeUnionType: $name"
   }
@@ -119,7 +108,7 @@ class PyUnsafeUnionType private constructor(members: Collection<PyType?>) : PyCo
     @JvmStatic
     fun unsafeUnion(vararg types: PyType?): PyType? {
       if (!PyUnionType.isStrictSemanticsEnabled()) {
-        return PyUnionType.union(types.toList())
+        return PyUnionType.unionOrUnknown(types.toList())
       }
       return unsafeUnion(types.toList())
     }
@@ -127,7 +116,7 @@ class PyUnsafeUnionType private constructor(members: Collection<PyType?>) : PyCo
     @JvmStatic
     fun unsafeUnion(types: Collection<PyType?>): PyType? {
       if (!PyUnionType.isStrictSemanticsEnabled()) {
-        return PyUnionType.union(types)
+        return PyUnionType.unionOrUnknown(types)
       }
       val newMembers = buildSet {
         for (member in types) {

@@ -2,8 +2,11 @@
 package com.intellij.platform.ijent
 
 import com.intellij.platform.eel.EelPlatform
+import com.intellij.platform.eel.EelUnavailableException
 import org.jetbrains.annotations.ApiStatus.Internal
+import org.jetbrains.annotations.Nls
 import java.nio.file.Path
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Gets the path to the IJent binary. See [getIjentBinary].
@@ -15,8 +18,47 @@ interface IjentExecFileProvider {
    */
   @Throws(IjentMissingBinary::class)
   suspend fun getIjentBinary(targetPlatform: EelPlatform): Path
+
+  /** Reports a protocol mismatch for [binary] and returns the failure for the caller. */
+  fun reportIncompatibleBinary(binary: Path, error: IjentIncompatibleBinary): EelUnavailableException {
+    IjentLogger.LIFETIME_LOG.error(error.message, error)
+    return error
+  }
 }
 
-class IjentMissingBinary(platform: EelPlatform, cause: String? = null) : Exception("Failed to get an IJent binary for $platform" + cause?.let { ": $cause" }) {
+/** The IJent binary uses a protocol that is incompatible with this IDE. Absence of this exception does not mean that the binary is compatible. */
+@Internal
+class IjentIncompatibleBinary(message: String, cause: Throwable? = null) : EelUnavailableException.Conclusive(message, cause) {
+  override fun copyForCaller(): EelUnavailableException = IjentIncompatibleBinary(message, this)
+}
+
+/**
+ * Replaces the modal progress that [IjentExecFileProvider] shows while it provisions the IJent binary.
+ * A caller puts this element into the coroutine context to show the progress in its own UI.
+ *
+ * The IJent session is shared between callers, so only the element of the caller that starts the session takes effect.
+ */
+@Internal
+interface IjentProvisioningProgress : CoroutineContext.Element {
+  /**
+   * Runs [task] and shows [text] as its progress.
+   * A cancellation by the user throws [kotlinx.coroutines.CancellationException].
+   */
+  suspend fun <T> withProgress(text: @Nls String, task: suspend () -> T): T
+
+  override val key: CoroutineContext.Key<*> get() = Key
+
+  companion object Key : CoroutineContext.Key<IjentProvisioningProgress>
+}
+
+@Suppress("HardCodedStringLiteral") // Internal diagnostic message, not user-facing UI text.
+open class IjentMissingBinary private constructor(message: String, cause: Throwable?) : EelUnavailableException.Conclusive(message, cause) {
+  constructor(
+    platform: EelPlatform,
+    cause: String? = null,
+  ) : this("Failed to get an IJent binary for $platform" + cause?.let { ": $cause" }, null)
+
+  override fun copyForCaller(): EelUnavailableException = IjentMissingBinary(message, this)
+
   override fun toString(): String = "${javaClass.name}: $message"
 }

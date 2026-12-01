@@ -43,7 +43,7 @@ import com.jetbrains.python.psi.impl.PyPsiFacadeImpl
 import com.jetbrains.python.psi.resolve.PyResolveContext
 import com.jetbrains.python.psi.resolve.PyResolveUtil
 import com.jetbrains.python.psi.stubs.PyLiteralKind
-import com.jetbrains.python.psi.types.PyLiteralType.Companion.upcastLiteralToClass
+import com.jetbrains.python.psi.types.PyTypeUtil.asUnionSequence
 import com.jetbrains.python.psi.types.PyTypeUtil.toStream
 import org.jetbrains.annotations.ApiStatus
 import java.math.BigInteger
@@ -152,7 +152,7 @@ class PyLiteralType private constructor(
         is PyTupleExpression -> {
           val elements = expression.elements
           val classes = elements.mapNotNull { createFromLiteralParameter(it, context, typeRepresentation) }
-          if (elements.size == classes.size) PyUnionType.union(classes) else null
+          if (elements.size == classes.size) PyUnionType.unionOrUnknown(classes) else null
         }
         else -> createFromLiteralParameter(expression, context, typeRepresentation)
       }
@@ -258,13 +258,13 @@ class PyLiteralType private constructor(
             promoteTuple(value)
           }
           is PySetLiteralExpression -> {
-            promoteListOrSet(expectedType, value, value.elements.asList(), PyNames.SET)
+            promoteListOrSet(expectedType, value, value.elements.asList(), PyNames.SET) // TODO: PY-90855
           }
           is PySetCompExpression -> {
             promoteListOrSet(expectedType, value, listOfNotNull(value.resultExpression), PyNames.SET)
           }
           is PyListLiteralExpression -> {
-            promoteListOrSet(expectedType, value, value.elements.asList(), "list")
+            promoteListOrSet(expectedType, value, value.elements.asList(), "list") // TODO: PY-90855
           }
           is PyListCompExpression -> {
             promoteListOrSet(expectedType, value, listOfNotNull(value.resultExpression), "list")
@@ -277,14 +277,25 @@ class PyLiteralType private constructor(
       }
 
       private fun promoteDictLiteral(expectedType: PyType?, dictLiteral: PyDictLiteralExpression): PyType? {
-        if (expectedType is PyTypedDictType) {
-          val typeCheckingResult = PyTypedDictType.TypeCheckingResult()
-          PyTypedDictType.checkExpression(expectedType, dictLiteral, context, typeCheckingResult)
-          if (!typeCheckingResult.hasErrors) {
-            return expectedType
+        for (candidate in expectedType.asUnionSequence()) {
+          if (candidate is PyTypedDictType) {
+            val typeCheckingResult = PyTypedDictType.TypeCheckingResult()
+            PyTypedDictType.checkExpression(candidate, dictLiteral, context, typeCheckingResult)
+            if (!typeCheckingResult.hasErrors) {
+              return candidate
+            }
+          }
+          else if (candidate is PyClassType && !candidate.isDefinition && acceptsDictLiteral(candidate, dictLiteral)) {
+            return candidate
           }
         }
         return promoteDictLiteralOrDictComprehension(expectedType, dictLiteral, dictLiteral.elements.asList())
+      }
+
+      private fun acceptsDictLiteral(expectedType: PyClassType, dictLiteral: PyDictLiteralExpression): Boolean {
+        return PyDictLiteralPromotionExtension.EP_NAME.findFirstSafe {
+          it.acceptsDictLiteral(expectedType, dictLiteral, ::promoteToType, context)
+        } != null
       }
 
       private fun promoteDictLiteralOrDictComprehension(
@@ -292,17 +303,17 @@ class PyLiteralType private constructor(
         anchor: PyElement,
         elements: Collection<PyKeyValueExpression>,
       ): PyType? {
-        val (expectedKeyType, expectedValueType) = if (expectedType is PyCollectionType && PyNames.FQN.unqualifyBuiltinName(expectedType.classQName) == PyNames.DICT) {
-          expectedType.elementTypes[0] to expectedType.elementTypes[1]
+        val (expectedKeyType, expectedValueType) = if (expectedType is PyClassType && PyNames.FQN.unqualifyBuiltinName(expectedType.classQName) == PyNames.DICT && expectedType.typeArguments.size >= 2) {
+          expectedType.typeArguments[0] to expectedType.typeArguments[1]
         }
         else {
           null to null
         }
-        val keyType = PyUnionType.union(elements.map { promoteToType(expectedKeyType, it.key) })
-        val valueType = PyUnionType.union(
+        val keyType = PyUnionType.unionOrUnknown(elements.map { promoteToType(expectedKeyType, it.key) })
+        val valueType = PyUnionType.unionOrUnknown(
           elements.mapNotNull { keyValue -> keyValue.value?.let { promoteToType(expectedValueType, it) } }
         )
-        return PyCollectionTypeImpl.createTypeByQName(anchor, PyNames.DICT, false, listOf(keyType, valueType))
+        return PyCollectionTypeImpl.createTypeByQName(anchor, PyNames.DICT, false, listOf(keyType, valueType)) ?: PyAnyType.unknown
       }
 
       private fun promoteTuple(tupleExpression: PyTupleExpression): PyType? {
@@ -312,7 +323,7 @@ class PyLiteralType private constructor(
           return context.getType(tupleExpression)
         }
         val elementTypes = tupleExpression.elements.map { promoteToType(/*TODO*/null, it) }
-        return PyTupleType.create(tupleExpression, elementTypes)
+        return PyTupleType.create(tupleExpression, elementTypes) ?: PyAnyType.unknown
       }
 
       private fun promoteListOrSet(
@@ -321,14 +332,14 @@ class PyLiteralType private constructor(
         elements: Collection<PyExpression>,
         className: String,
       ): PyType? {
-        val expectedElementType = if (expectedType is PyCollectionType && PyNames.FQN.unqualifyBuiltinName(expectedType.classQName) == className) {
-          expectedType.elementTypes.firstOrNull()
+        val expectedElementType = if (expectedType is PyClassType && PyNames.FQN.unqualifyBuiltinName(expectedType.classQName) == className && expectedType.isParameterized) {
+          expectedType.typeArguments.firstOrNull()
         }
         else {
           null
         }
-        val elementType = PyUnionType.union(elements.map { promoteToType(expectedElementType, it) })
-        return PyCollectionTypeImpl.createTypeByQName(expr, className, false, listOf(elementType))
+        val elementType = PyUnionType.unionOrUnknown(elements.map { promoteToType(expectedElementType, it) })
+        return PyCollectionTypeImpl.createTypeByQName(expr, className, false, listOf(elementType)) ?: PyAnyType.unknown
       }
     }
 
@@ -352,6 +363,19 @@ class PyLiteralType private constructor(
     ): PyType? {
       val substitution = if (substitutions != null) PyTypeChecker.substitute(expected, substitutions, context) else expected
       val substitutionOrBound = if (substitution is PyTypeVarType) substitution.effectiveBound else substitution
+      // PEP 747: a string literal whose contents are a valid type expression is a valid `TypeForm` value.
+      if (substitutionOrBound is PyTypeFormType) {
+        val value = PyUtil.peelArgument(expression)
+        if (value is PyStringLiteralExpression && !value.isInterpolated) {
+          val contents = value.stringValue
+          // A multiline string literal can contain a type expression unparsable without parentheses.
+          val toParse = if ("\n" in contents) "($contents)" else contents
+          val denoted = Ref.deref(PyTypingTypeProvider.getStringBasedType(toParse, value, context))
+          if (denoted != null) {
+            PyTypeFormType.create(value, denoted)?.let { return it }
+          }
+        }
+      }
       if (substitutionOrBound.isUnknown) return PyAnyType.unknown
       return TypePromoter(context, containsLiteral(substitutionOrBound)).promoteToType(substitutionOrBound, expression)
     }
@@ -359,7 +383,7 @@ class PyLiteralType private constructor(
     private fun containsLiteral(type: PyType?): Boolean {
       return type is PyLiteralType || type is PyLiteralStringType ||
              type is PyUnionType && type.members.any { containsLiteral(it) } ||
-             type is PyCollectionType && type.elementTypes.any { containsLiteral(it) }
+             type is PyClassType && type.typeArguments.any { containsLiteral(it) }
     }
 
     @ApiStatus.Internal
@@ -376,7 +400,7 @@ class PyLiteralType private constructor(
 
       if (expression is PyReferenceExpression || expression is PySubscriptionExpression) {
         val subLiteralType = Ref.deref(PyTypingTypeProvider.getType(expression, context, typeRepresentation))
-        if (subLiteralType.toStream().all { it is PyLiteralType }) return subLiteralType
+        if (subLiteralType.toStream().all { it is PyLiteralType || it.isNoneType }) return subLiteralType
       }
 
       return literalType(expression, context, true, typeRepresentation)
@@ -386,7 +410,7 @@ class PyLiteralType private constructor(
     @JvmStatic
     fun getLiteralType(expression: PyExpression, context: TypeEvalContext): PyType? {
       if (expression is PyConditionalExpression) {
-        return PyUnionType.union(
+        return PyUnionType.unionOrUnknown(
           listOf(expression.truePart, expression.falsePart).map {
             it?.let { getLiteralType(it, context) } ?: PyAnyType.unknown
           }

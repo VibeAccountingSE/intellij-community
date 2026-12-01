@@ -2,14 +2,15 @@
 package com.intellij.python.junit5Tests.env.tests.uv
 
 import com.intellij.openapi.application.edtWriteAction
+import com.intellij.platform.eel.provider.asEelPath
 import com.intellij.python.community.execService.BinOnEel
 import com.intellij.python.community.execService.ExecOptions
 import com.intellij.python.junit5Tests.framework.resolvePythonTool
-import com.intellij.python.pytools.runtime.PyToolRuntime
+import com.intellij.python.pytools.backend.runtime.PyToolRuntime
 import com.intellij.python.uv.backend.runtime.UvConstants
 import com.intellij.testFramework.common.timeoutRunBlocking
 import com.jetbrains.python.PythonBinary
-import com.jetbrains.python.sdk.impl.resolvePythonHome
+import com.jetbrains.python.venvReader.VirtualEnvReader
 import kotlinx.coroutines.Dispatchers
 import org.junit.jupiter.api.TestInfo
 import java.nio.file.Path
@@ -43,7 +44,7 @@ internal data class UvContext(
         }
       }
 
-      val uvExecutablePath = pythonPath.resolvePythonHome().resolvePythonTool("uv")
+      val uvExecutablePath = VirtualEnvReader().resolvePythonHomeFromPythonBinary(pythonPath).resolvePythonTool("uv")
 
       val envVars = mapOf(
         UvConstants.ConfigEnvVars.CACHE_DIR to uvCacheDirPath.toString(),
@@ -55,7 +56,7 @@ internal data class UvContext(
       )
 
       val runtime = PyToolRuntime(
-        binary = BinOnEel(uvExecutablePath, realTempDir),
+        binary = BinOnEel(uvExecutablePath, realTempDir.asEelPath()),
         execOptions = ExecOptions(env = envVars),
       )
 

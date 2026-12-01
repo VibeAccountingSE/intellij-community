@@ -1,5 +1,6 @@
 package com.intellij.mcpserver.impl
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.mcpserver.McpServerBundle
 import com.intellij.mcpserver.McpSessionInvocationMode
 import com.intellij.mcpserver.McpTool
@@ -15,25 +16,31 @@ import com.intellij.mcpserver.impl.util.network.installHostValidation
 import com.intellij.mcpserver.impl.util.network.installHttpRequestPropagation
 import com.intellij.mcpserver.impl.util.network.isPortAvailable
 import com.intellij.mcpserver.impl.util.network.mcpPatched
+import com.intellij.mcpserver.settings.McpServerConsent
 import com.intellij.mcpserver.settings.McpServerSettings
 import com.intellij.mcpserver.settings.McpToolFilterSettings
 import com.intellij.mcpserver.stdio.IJ_MCP_ALLOWED_TOOLS
 import com.intellij.mcpserver.stdio.IJ_MCP_SERVER_PROJECT_PATH
-import com.intellij.mcpserver.toolsets.general.UniversalToolset
+import com.intellij.mcpserver.toolsets.general.ROUTER_TOOL_NAME
 import com.intellij.mcpserver.toolwindow.TransportType
-import com.intellij.mcpserver.widget.enableIfNotExplicitlyDisabled
+import com.intellij.mcpserver.util.enableIfNotExplicitlyDisabled
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.application.ApplicationNamesInfo
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.service
 import com.intellij.openapi.components.serviceAsync
+import com.intellij.openapi.components.serviceOrNull
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.diagnostic.trace
 import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileEditor.FileDocumentManager.ConflictResolution
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.util.asDisposable
+import com.intellij.util.concurrency.ThreadingAssertions
+import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.call
 import io.ktor.server.cio.CIO
@@ -47,24 +54,39 @@ import io.modelcontextprotocol.kotlin.sdk.types.Implementation
 import io.modelcontextprotocol.kotlin.sdk.types.ServerCapabilities
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.jetbrains.annotations.ApiStatus
+import org.jetbrains.annotations.TestOnly
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 
-
 private val logger = logger<McpServerService>()
 internal val IJ_MCP_AUTH_TOKEN: String = ::IJ_MCP_AUTH_TOKEN.name
+internal const val IJ_MCP_CLIENT_TAGS: String = "IJ_MCP_CLIENT_TAGS"
+
+internal fun parseMcpClientTags(value: String?): Set<String> {
+  return value
+           ?.splitToSequence(',')
+           ?.map { it.trim() }
+           ?.filter { it.isNotEmpty() }
+           ?.toCollection(linkedSetOf())
+         ?: emptySet()
+}
 
 open class McpServerService(val cs: CoroutineScope) {
   enum class AskCommandExecutionMode {
@@ -76,12 +98,88 @@ open class McpServerService(val cs: CoroutineScope) {
      */
     RESPECT_GLOBAL_SETTINGS,
   }
+
   class McpSessionOptions(
     val commandExecutionMode: AskCommandExecutionMode,
     val toolFilter: McpToolFilter? = null,
     val localAgentId: String? = null,
     val invocationMode: McpSessionInvocationMode? = null,
   ) {
+    /**
+     * Names the chat this session serves, for `McpCallOwnerTelemetryProvider` to resolve into analytics ids.
+     *
+     * Deliberately not [localAgentId]: that one already means three things, and the two surfaces disagree on which.
+     * AIR puts a thread id there and AI Assistant an agent type, so it identifies a chat on one surface only.
+     */
+    var ownerKey: String? = null
+      private set
+
+    var clientTags: Set<String> = emptySet()
+      private set
+
+    var elicitationKind: McpElicitationKind? = null
+      private set
+
+    /**
+     * Lists the router tool only while the session has a router-only tool, a tool that the agent can reach only through
+     * the router. False keeps the default contract, in which the session always lists the router.
+     */
+    var omitsUnusedRouterTool: Boolean = false
+      private set
+
+    constructor(
+      commandExecutionMode: AskCommandExecutionMode,
+      toolFilter: McpToolFilter?,
+      localAgentId: String?,
+      invocationMode: McpSessionInvocationMode?,
+      elicitationKind: McpElicitationKind?,
+    ) : this(commandExecutionMode, toolFilter, localAgentId, invocationMode) {
+      this.elicitationKind = elicitationKind
+    }
+
+    constructor(
+      commandExecutionMode: AskCommandExecutionMode,
+      toolFilter: McpToolFilter?,
+      localAgentId: String?,
+      invocationMode: McpSessionInvocationMode?,
+      elicitationKind: McpElicitationKind?,
+      clientTags: Set<String>,
+    ) : this(commandExecutionMode, toolFilter, localAgentId, invocationMode, elicitationKind) {
+      this.clientTags = clientTags.toSet()
+    }
+
+    /** Returns a copy naming the chat this session serves. A blank key is no key. */
+    fun withOwnerKey(ownerKey: String?): McpSessionOptions =
+      copy().also { it.ownerKey = ownerKey?.takeIf(String::isNotBlank) }
+
+    /** Returns a copy that lists the router tool only while the session has a router-only tool. See [omitsUnusedRouterTool]. */
+    @ApiStatus.Internal
+    fun withUnusedRouterToolOmitted(): McpSessionOptions =
+      copy().also { it.omitsUnusedRouterTool = true }
+
+    internal fun withToolFilter(toolFilter: McpToolFilter): McpSessionOptions =
+      copy(toolFilter = toolFilter)
+
+    internal fun withClientTags(clientTags: Set<String>): McpSessionOptions =
+      copy(clientTags = clientTags)
+
+    private fun copy(
+      toolFilter: McpToolFilter? = this.toolFilter,
+      clientTags: Set<String> = this.clientTags,
+    ): McpSessionOptions {
+      return McpSessionOptions(
+        commandExecutionMode = commandExecutionMode,
+        toolFilter = toolFilter,
+        localAgentId = localAgentId,
+        invocationMode = invocationMode,
+        elicitationKind = elicitationKind,
+        clientTags = clientTags,
+      ).also {
+        it.ownerKey = ownerKey
+        it.omitsUnusedRouterTool = omitsUnusedRouterTool
+      }
+    }
+
     @Deprecated("ABI compat with 261.22158 that doesn't have `localAgentId`", level = DeprecationLevel.HIDDEN)
     constructor(
       commandExecutionMode: AskCommandExecutionMode,
@@ -90,15 +188,60 @@ open class McpServerService(val cs: CoroutineScope) {
   }
 
   companion object {
-    fun getInstance(): McpServerService = service()
+    fun getInstance(): McpServerService {
+      return service()
+    }
+
+    fun getInstanceIfCreated(): McpServerService? = serviceOrNull()
+
     suspend fun getInstanceAsync(): McpServerService = serviceAsync()
 
     internal val callId = AtomicInteger(0)
+
+    @ApiStatus.Internal
+    fun useRouterByDefault() {
+      McpToolFilterSettings.getInstance().invocationMode = McpSessionInvocationMode.VIA_ROUTER
+    }
   }
 
-  internal val toolsStateProvider = McpToolsListProvider(cs)
-  
+  private val toolsStateProviderLock = Any()
+
+  @Volatile
+  private var toolsStateProviderOrNull: McpToolsListProvider? = null
+
+  /**
+   * Synchronous fallback for the non-suspend API. Converting the tools is slow, so this must not be called on the EDT;
+   * prefer [toolsStateProviderAsync], which also converts them concurrently.
+   */
+  @get:RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
+  internal val toolsStateProvider: McpToolsListProvider
+    get() = toolsStateProviderOrNull ?: publishToolsStateProvider(McpToolsListProvider.computeAllMcpTools())
+
+  internal suspend fun toolsStateProviderAsync(): McpToolsListProvider {
+    return toolsStateProviderOrNull ?: publishToolsStateProvider(McpToolsListProvider.computeAllMcpToolsAsync())
+  }
+
+  /**
+   * The tools are converted before the lock is taken, so a caller that loses the race merely discards its own list and
+   * the extension point listeners are registered exactly once.
+   */
+  private fun publishToolsStateProvider(initialTools: McpToolsListProvider.ProviderTools): McpToolsListProvider {
+    return synchronized(toolsStateProviderLock) {
+      toolsStateProviderOrNull ?: McpToolsListProvider(cs, initialTools).also { toolsStateProviderOrNull = it }
+    }
+  }
+
+  @TestOnly
+  internal fun isToolsStateProviderInitialized(): Boolean = toolsStateProviderOrNull != null
+
   private val server = MutableStateFlow(startGlobalServerIfEnabled())
+
+  /**
+   * Guards every start-stop transition of [server]. A `MutableStateFlow.update` CAS loop cannot serialize them.
+   * A CAS retry would run the start and stop side effects again. A stop that overlaps a slow startup
+   * would see no server to stop, and the startup would then publish a running server.
+   */
+  private val serverStateLock = Any()
 
   private class ServerAndCount(var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>?, var userCount: Int)
 
@@ -109,6 +252,17 @@ open class McpServerService(val cs: CoroutineScope) {
 
   val isRunning: Boolean
     get() = server.value != null
+
+  /**
+   * Observable state for the global MCP SSE server: the resolved loopback port when the server is running,
+   * or `null` when it is stopped. Preferred over polling [isRunning] / [port] by lifecycle-aware components
+   * (see `McpWslForwarderService`).
+   */
+  @get:ApiStatus.Internal
+  val serverPortFlow: StateFlow<Int?> by lazy {
+    server.map { it?.engineConfig?.connectors?.firstOrNull()?.port }
+      .stateIn(cs, SharingStarted.Eagerly, server.value?.engineConfig?.connectors?.firstOrNull()?.port)
+  }
 
   // For tests
   val theOnlySession: McpSessionOptions?
@@ -125,12 +279,15 @@ open class McpServerService(val cs: CoroutineScope) {
     get() = connectionAddressProvider.serverStreamUrl
 
   fun start() {
-    McpServerSettings.getInstance().state.enableMcpServer = true
+    val settings = McpServerSettings.getInstance()
+    settings.enableMcpServer = true
+    // Every caller either showed the consent dialog first, or is an explicit command such as the headless starter.
+    settings.consent = McpServerConsent.GRANTED
     settingsChanged(true)
   }
 
   fun stop() {
-    McpServerSettings.getInstance().state.enableMcpServer = false
+    McpServerSettings.getInstance().enableMcpServer = false
     settingsChanged(false)
   }
 
@@ -153,7 +310,8 @@ open class McpServerService(val cs: CoroutineScope) {
     val server = privateServerMutex.withLock {
       if (privateServer.server == null) {
         logger.trace { "No active private server. Starting private MCP server..." }
-        privateServer.server = startServer(desiredPort = McpServerSettings.DEFAULT_MCP_PRIVATE_PORT, authCheck = true, elicitationKind = IDE)
+        privateServer.server =
+          startServer(desiredPort = McpServerSettings.DEFAULT_MCP_PRIVATE_PORT, authCheck = true, elicitationKind = IDE)
       }
       privateServer.userCount++
       logger.trace { "Current private server user count before session $uuid: ${privateServer.userCount}" }
@@ -187,10 +345,13 @@ open class McpServerService(val cs: CoroutineScope) {
             }
           }
           catch (t: Throwable) {
+            rethrowControlFlowException(t)
             logger.error("Failed to gracefully shutdown authorized MCP server", t)
           }
-          privateServer.server = null
-          logger.trace { "Private MCP server stopped" }
+          finally {
+            privateServer.server = null
+            logger.trace { "Private MCP server stopped" }
+          }
         }
       }
       logger.trace { "Authorized MCP session stopped" }
@@ -214,36 +375,64 @@ open class McpServerService(val cs: CoroutineScope) {
     return currentServer.engineConfig.connectors.firstOrNull()?.host?.takeUnless { it.isBlank() }
   }
 
-  internal fun settingsChanged(enabled: Boolean) {
-    server.update { currentServer ->
+  /**
+   * Handles changes to the MCP server settings, updating the server state and configuration accordingly.
+   *
+   * If the server is effectively disabled, this method stops the current server instance, if any.
+   * If the server is enabled and the port is either unspecified or matches the currently used one, existing server instance is reused.
+   * Otherwise, a new server with the updated configuration is started.
+   *
+   * @param enabled Indicates whether the MCP server is enabled.
+   * @param port The optional port number to configure for the server. If null, the existing server port is reused.
+   */
+//todo: I think that should be a subscription to McpServerSettings
+  @RequiresBackgroundThread(generateAssertion = false)
+  fun settingsChanged(enabled: Boolean, port: Int? = null) {
+    ThreadingAssertions.softAssertBackgroundThread()
+
+    synchronized(serverStateLock) {
+      val currentServer = server.value
       val effectivelyEnabled = enabled || isMcpServerForceEnabled()
       if (!effectivelyEnabled) {
         // stop old
         currentServer?.stop()
-        return@update null
+        server.value = null
       }
       else {
         // reuse old or start new
         enableIfNotExplicitlyDisabled()
-        return@update currentServer ?: startGlobalServer()
+        if (currentServer != null) {
+          if (port == null || currentServer.engineConfig.connectors.firstOrNull()?.port == port) {
+            // if there is a running server and the port did not change, reuse it.
+            server.value = currentServer
+          }
+          else {
+            // port changed, stop old
+            currentServer.stop()
+            server.value = startGlobalServer()
+          }
+        }
+        else {
+          server.value = startGlobalServer()
+        }
       }
     }
   }
 
   internal class MyProjectListener : ProjectActivity {
     override suspend fun execute(project: Project) {
-      // TODO: consider start on app startup
-      serviceAsync<McpServerService>().showForceEnabledNotificationIfNeeded(project)
+      val service = withContext(Dispatchers.IO) { serviceAsync<McpServerService>() } // start server if enabled
+      service.showForceEnabledNotificationIfNeeded(project)
     }
   }
 
   private fun startGlobalServerIfEnabled(): EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? {
-    if (!isMcpServerEffectivelyEnabled(McpServerSettings.getInstance().state.enableMcpServer)) return null
+    if (!isMcpServerEffectivelyEnabled(McpServerSettings.getInstance().enableMcpServer)) return null
     return startGlobalServer()
   }
 
   private fun startGlobalServer(): EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? {
-    val settings = McpServerSettings.getInstance().state
+    val settings = McpServerSettings.getInstance()
     val forcePortState = getForcedMcpServerPortState()
     val desiredPort = when (forcePortState) {
       ForcedPortState.Absent -> settings.mcpServerPort
@@ -272,8 +461,14 @@ open class McpServerService(val cs: CoroutineScope) {
     if (!hasMcpServerRuntimeOverrides()) {
       cs.launch {
         // save to settings can be done asynchronously
-        settings.mcpServerPort = server.engine.resolvedConnectors().first().port
+        val selectedPort = server.engine.resolvedConnectors().first().port
+        settings.mcpServerPort = selectedPort
       }
+    }
+    // Warm the tool list up here rather than lazily on first use: this is where the latency matters, and it keeps the
+    // reflection-heavy conversion in a coroutine, so neither an incoming session nor the settings UI has to block on it.
+    cs.launch {
+      toolsStateProviderAsync()
     }
     return server
   }
@@ -321,7 +516,14 @@ open class McpServerService(val cs: CoroutineScope) {
       installHostValidation()
       installHttpRequestPropagation()
 
-      mcpPatched(prePhase = {
+      mcpPatched(prePhase = prePhase@{
+        // The global server may run before the user agreed to it, so the first call asks. The private server is
+        // started by the IDE itself for a flow the user already began, so it needs no consent.
+        if (!authCheck && !serviceAsync<McpServerConsentGate>().awaitConsent()) {
+          call.respond(HttpStatusCode.Forbidden, McpServerBundle.message("mcp.server.consent.not.granted"))
+          finish()
+          return@prePhase
+        }
         if (authCheck) {
           val authToken = call.request.headers[IJ_MCP_AUTH_TOKEN]
           if (authToken == null || !isKnownToken(authToken)) {
@@ -335,21 +537,25 @@ open class McpServerService(val cs: CoroutineScope) {
         // this is added because now a Kotlin MCP client doesn't support header adjusting for each request, only for initial one, see McpStdioRunner
         val projectPath = applicationCall.request.headers[IJ_MCP_SERVER_PROJECT_PATH]
         val authToken = if (authCheck) applicationCall.request.headers[IJ_MCP_AUTH_TOKEN] else null
+        val clientTagsHeader = applicationCall.request.headers[IJ_MCP_CLIENT_TAGS]
 
-        // Check for tool filter from header (for stdio/CLI usage)
-        val allowedToolsFromHeader = applicationCall.request.headers[IJ_MCP_ALLOWED_TOOLS]
+        val baseSessionOptions = getSessionOptions(authToken)
+        // Check for tool filter from header (for stdio/CLI usage).
+        // An authorized session with a fixed tool filter ignores the header, so the header cannot change the tools of a token.
+        val allowedToolsFromHeader = applicationCall.request.headers[IJ_MCP_ALLOWED_TOOLS].takeIf { baseSessionOptions.toolFilter == null }
         val headerFilter = allowedToolsFromHeader?.let { toolsStr ->
           val tools = toolsStr.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
           if (tools.isNotEmpty()) McpToolFilter.AllowList(tools) else McpToolFilter.AllowAll
         }
 
-        // Merge filters: auth-based session options take precedence over header
-        val baseSessionOptions = getSessionOptions(authToken)
+        val clientTags = clientTagsHeader?.let(::parseMcpClientTags) ?: baseSessionOptions.clientTags
         val useFiltersFromEP = allowedToolsFromHeader.isNullOrEmpty()
         // if no header provided, use the existing filter from sessionOptions
-        val sessionOptions = if (headerFilter != null) {
-          McpSessionOptions(baseSessionOptions.commandExecutionMode, headerFilter, baseSessionOptions.localAgentId)
-        } else {
+        val sessionOptions = if (headerFilter != null || clientTagsHeader != null) {
+          baseSessionOptions.withClientTags(clientTags)
+            .let { options -> headerFilter?.let(options::withToolFilter) ?: options }
+        }
+        else {
           baseSessionOptions
         }
         val mcpServer = Server(
@@ -366,7 +572,9 @@ open class McpServerService(val cs: CoroutineScope) {
               experimental = null,
               prompts = null,
               resources = null,
-            )
+            ),
+            // The SDK runs a handler in its own scope, not in the HTTP call; the tools expect the context of this service.
+            handlerCoroutineContext = cs.coroutineContext,
           )
         )
 
@@ -383,47 +591,109 @@ open class McpServerService(val cs: CoroutineScope) {
           mcpServer = mcpServer,
           transportType = transportType,
           projectPathFromInitialRequest = projectPath,
-          elicitationKind = elicitationKind,
+          elicitationKind = sessionOptions.elicitationKind ?: elicitationKind,
           useFiltersFromEP = useFiltersFromEP,
         )
         // Process initial tools immediately to fix race condition
         sessionToolsManager.updateTools()
-        FileDocumentManager.getInstance().overrideConflictsSolverEnabled(false, sessionToolsManager.sessionScope.asDisposable())
+        FileDocumentManager.getInstance().overrideConflictResolution(
+          ConflictResolution.MERGE,
+          sessionToolsManager.sessionScope.asDisposable(),
+        )
 
         val session = sessionToolsManager.createAndInitializeSession(transport)
 
-        return@mcpPatched session to sessionToolsManager.sessionScope
+        return@mcpPatched session
       }
     }.start(wait = false)
   }
 
-  internal fun getMcpTools(filter: McpToolFilter? = null, useFiltersFromEP: Boolean = true, clientInfo: Implementation? = null, sessionOptions: McpSessionOptions? = null, invocationMode: McpToolInvocationMode = McpToolInvocationMode.DIRECT): List<McpTool> {
-    return getMcpToolsFiltered(filter, useFiltersFromEP, excludeProviders = emptySet(), clientInfo = clientInfo, sessionOptions = sessionOptions, invocationMode = invocationMode)
+  fun getMcpTools(
+    filter: McpToolFilter? = null,
+    useFiltersFromEP: Boolean = true,
+    clientInfo: Implementation? = null,
+    sessionOptions: McpSessionOptions? = null,
+    invocationMode: McpToolInvocationMode = McpToolInvocationMode.DIRECT,
+  ): List<McpTool> {
+    return getMcpToolsFiltered(filter,
+                               useFiltersFromEP,
+                               excludeProviders = emptySet(),
+                               clientInfo = clientInfo,
+                               sessionOptions = sessionOptions,
+                               invocationMode = invocationMode)
   }
-  
+
+  /**
+   * Same as [getMcpTools], but never blocks the calling thread on the initial tool conversion.
+   */
+  suspend fun getMcpToolsAsync(
+    filter: McpToolFilter? = null,
+    useFiltersFromEP: Boolean = true,
+    clientInfo: Implementation? = null,
+    sessionOptions: McpSessionOptions? = null,
+    invocationMode: McpToolInvocationMode = McpToolInvocationMode.DIRECT,
+  ): List<McpTool> {
+    return getMcpToolsFilteredAsync(filter,
+                                    useFiltersFromEP,
+                                    excludeProviders = emptySet(),
+                                    clientInfo = clientInfo,
+                                    sessionOptions = sessionOptions,
+                                    invocationMode = invocationMode)
+  }
+
+  /**
+   * The very first call converts all tools and therefore must not happen on the EDT; afterwards this is a plain
+   * state flow read. Use [getAllMcpToolsAsync] wherever the caller cannot know whether the tools are warm.
+   */
   internal fun getAllMcpTools(): List<McpTool> {
     return toolsStateProvider.allTools.value
   }
 
+  internal suspend fun getAllMcpToolsAsync(): List<McpTool> {
+    return toolsStateProviderAsync().allTools.value
+  }
+
   /**
    * Checks if there are any active MCP tools available after applying the filter.
-   * 
+   *
    * @param filter The filter to apply to the tools
    * @return true if at least one MCP tool is available after filtering, false otherwise
    */
   fun hasActiveMcpTools(filter: McpToolFilter?, invocationMode: McpSessionInvocationMode?): Boolean {
-    return getMcpTools(filter = filter, invocationMode = when(invocationMode ?: McpToolFilterSettings.getInstance().invocationMode) {
+    return getMcpTools(filter = filter, invocationMode = when (invocationMode ?: McpToolFilterSettings.getInstance().invocationMode) {
       McpSessionInvocationMode.DIRECT -> McpToolInvocationMode.DIRECT
       McpSessionInvocationMode.VIA_ROUTER -> McpToolInvocationMode.DIRECT_WITH_ROUTER_ENABLED
     }).isNotEmpty()
   }
 
   /**
+   * Same as [getMcpToolsFiltered], but never blocks the calling thread on the initial tool conversion.
+   */
+  suspend fun getMcpToolsFilteredAsync(
+    filter: McpToolFilter? = null,
+    useFiltersFromEP: Boolean = true,
+    excludeProviders: Set<Class<out McpToolFilterProvider>>,
+    clientInfo: Implementation? = null,
+    sessionOptions: McpSessionOptions? = null,
+    invocationMode: McpToolInvocationMode = McpToolInvocationMode.DIRECT,
+  ): List<McpTool> {
+    toolsStateProviderAsync()
+    return withContext(Dispatchers.Default) {
+      getMcpToolsFiltered(filter, useFiltersFromEP, excludeProviders, clientInfo, sessionOptions, invocationMode)
+    }
+  }
+
+  /**
    * Returns MCP tools filtered by all filter providers except those specified in [excludeProviders].
    * This is useful for UI that needs to show tools filtered by some providers but not others
    * (e.g., showing tools for disallow list configuration without applying the disallow-list filter itself).
+   *
+   * The result always has the router tool, unless [McpSessionOptions.omitsUnusedRouterTool] is true. Then the result
+   * has the router tool only in the [McpToolInvocationMode.DIRECT_WITH_ROUTER_ENABLED] pass, and only while a router-only
+   * tool other than the router passes [filter]. A `DIRECT` pass and a pass without filter providers list every tool
+   * directly. A `VIA_ROUTER` pass lists the tools behind the router, and the router does not route to itself.
    */
-  internal fun getMcpToolsFiltered(
+  fun getMcpToolsFiltered(
     filter: McpToolFilter? = null,
     useFiltersFromEP: Boolean = true,
     excludeProviders: Set<Class<out McpToolFilterProvider>>,
@@ -432,46 +702,54 @@ open class McpServerService(val cs: CoroutineScope) {
     invocationMode: McpToolInvocationMode = McpToolInvocationMode.DIRECT,
   ): List<McpTool> {
     val allTools = getAllMcpTools()
-    val filterAdjusted = when(invocationMode) {
-      McpToolInvocationMode.DIRECT -> filter ?: McpToolFilter.AllowAll
-      McpToolInvocationMode.VIA_ROUTER -> McpToolFilter.AllowAll
-      McpToolInvocationMode.DIRECT_WITH_ROUTER_ENABLED -> McpToolFilter.AlwaysIncluded
-    }
+    val filterAdjusted = filter ?: McpToolFilter.AllowAll
+    val omitsUnusedRouterTool = sessionOptions?.omitsUnusedRouterTool == true
 
-    val routerToolName = UniversalToolset::execute_tool.name
-    val shouldExposeRouterTool = invocationMode != McpToolInvocationMode.VIA_ROUTER
+    val routerToolName = ROUTER_TOOL_NAME
     if (!useFiltersFromEP) {
-      return allTools.filter { tool ->
+      val tools = allTools.filter { tool ->
         val isRouterTool = tool.descriptor.name == routerToolName
 
-        when {
-          isRouterTool -> shouldExposeRouterTool
-          else -> filterAdjusted.shouldInclude(tool)
-        }
+        isRouterTool || filterAdjusted.shouldInclude(tool)
       }
+      return withRouterTool(tools, allTools, listsRouter = !omitsUnusedRouterTool)
     }
     val filterProviders = McpToolFilterProvider.EP.extensionList
       .filter { provider -> excludeProviders.none { it.isInstance(provider) } }
     val context = McpToolFilterProvider.McpToolFilterContext(allTools)
-    context.updateState(enabled = shouldExposeRouterTool) { it.descriptor.name == routerToolName }
-    
+    context.updateState(enabled = true) { it.descriptor.name == routerToolName }
+
     // Apply filter providers
     for (filterProvider in filterProviders) {
       filterProvider.applyFilters(context, clientInfo, sessionOptions, invocationMode)
     }
-    
-    // Apply the filter parameter ONLY to router-only tools
-    // Tools that pass the filter are included, tools already in ON state are also included
-    val includedRouterOnlyTools = context.routerOnlyTools.filter { filterAdjusted.shouldInclude(it) }
-    
-    // Return tools that are enabled and pass the filter
-    val filteredTools = linkedSetOf<McpTool>()
-    filteredTools += context.onTools
-    filteredTools += includedRouterOnlyTools
-    if (shouldExposeRouterTool) {
-      allTools.firstOrNull { it.descriptor.name == routerToolName }?.let { filteredTools += it }
-    }
-    return filteredTools.toList()
+
+    val filteredTools = when (invocationMode) {
+      McpToolInvocationMode.DIRECT -> context.onTools + context.routerOnlyTools
+      McpToolInvocationMode.DIRECT_WITH_ROUTER_ENABLED -> context.onTools
+      McpToolInvocationMode.VIA_ROUTER -> context.routerOnlyTools
+    }.filter { filterAdjusted.shouldInclude(it) }
+    val listsRouter = !omitsUnusedRouterTool ||
+                      invocationMode == McpToolInvocationMode.DIRECT_WITH_ROUTER_ENABLED &&
+                      context.routerOnlyTools.any { it.descriptor.name != routerToolName && filterAdjusted.shouldInclude(it) }
+    return withRouterTool(filteredTools, allTools, listsRouter)
   }
 
+  /**
+   * Returns [tools] with the router tool when [listsRouter] is true, and without it otherwise.
+   * A missing router tool from [allTools] goes to the end.
+   */
+  private fun withRouterTool(tools: List<McpTool>, allTools: List<McpTool>, listsRouter: Boolean): List<McpTool> {
+    if (!listsRouter) {
+      return tools.filter { it.descriptor.name != ROUTER_TOOL_NAME }
+    }
+    val routerTool = allTools.firstOrNull { it.descriptor.name == ROUTER_TOOL_NAME }
+    return if (routerTool == null || routerTool in tools) tools else tools + routerTool
+  }
+
+  /** Applies the persisted enable setting after the [after] jobs complete, so a dying transition cannot override it. */
+  fun scheduleResetToSettings(after: Collection<Job> = emptyList()): Job = cs.launch {
+    after.joinAll()
+    settingsChanged(McpServerSettings.getInstance().enableMcpServer)
+  }
 }

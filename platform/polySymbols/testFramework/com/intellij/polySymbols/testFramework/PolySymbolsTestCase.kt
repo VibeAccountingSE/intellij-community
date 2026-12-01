@@ -16,6 +16,7 @@ import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.ex.RangeHighlighterEx
+import com.intellij.openapi.editor.impl.DocumentImpl
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.DumbService.Companion.isDumb
 import com.intellij.openapi.project.RootsChangeRescanningInfo
@@ -24,7 +25,7 @@ import com.intellij.openapi.ui.TestDialog
 import com.intellij.openapi.ui.TestDialogManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.EmptyRunnable
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileFilter
@@ -55,6 +56,7 @@ import java.nio.file.Path
 import java.util.TreeMap
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
+import kotlin.io.path.readText
 import kotlin.time.Duration.Companion.minutes
 
 abstract class PolySymbolsTestCase(mode: HybridTestMode = HybridTestMode.BasePlatform) : HybridTestCase(mode) {
@@ -214,7 +216,7 @@ abstract class PolySymbolsTestCase(mode: HybridTestMode = HybridTestMode.BasePla
         FileDocumentManager.getInstance().saveAllDocuments()
         if (dir) {
           val pathAfter = "$testDataPath/$dirName/after"
-          val rootAfter = LocalFileSystem.getInstance().findFileByPath(pathAfter)
+          val rootAfter = StandardFileSystems.local().findFileByPath(pathAfter)
                           ?: throw FileNotFoundException(pathAfter)
           val results = myFixture.tempDirFixture.findOrCreateDir(".")
 
@@ -409,6 +411,27 @@ abstract class PolySymbolsTestCase(mode: HybridTestMode = HybridTestMode.BasePla
                 }
               }
 
+              override fun checkHighlighting(
+                expectedDataFile: String,
+                checkWarnings: Boolean,
+                checkInfos: Boolean,
+                checkWeakWarnings: Boolean,
+                ignoreExtraHighlighting: Boolean,
+              ) {
+                val filePath = testDataPath + (if (dir) "/$dirName/" else "/") + expectedDataFile
+                val text = Path.of(filePath).readText()
+                val document = DocumentImpl(text)
+                val data = ExpectedHighlightingData(document, checkWarnings, checkWeakWarnings, checkInfos, ignoreExtraHighlighting)
+                data.init()
+                try {
+                  (myFixture as CodeInsightTestFixtureImpl).collectAndCheckHighlighting(data)
+                }
+                catch (e: FileComparisonFailedError) {
+                  throw FileComparisonFailedError(e.message, e.expectedStringPresentation, e.actualStringPresentation,
+                                                  filePath, null)
+                }
+              }
+
             }.test()
           }
         }
@@ -566,9 +589,29 @@ abstract class PolySymbolsTestCase(mode: HybridTestMode = HybridTestMode.BasePla
         checkHighlightingEx(checkWarnings, checkInformation, checkWeakWarnings, checkSymbolNames, checkInjections)
       }
       else {
-        this.checkHighlighting(checkWarnings, checkInformation, checkWeakWarnings)
+        runHighlightingCheck(checkWarnings, checkInformation, checkWeakWarnings)
       }
     }
+  }
+
+  /**
+   * Runs the highlighting check of [doHighlightingTest].
+   * Override this to wait for asynchronous highlighting sources, for example the LSP diagnostics.
+   */
+  protected open fun CodeInsightTestFixture.runHighlightingCheck(
+    checkWarnings: Boolean,
+    checkInformation: Boolean,
+    checkWeakWarnings: Boolean,
+  ) {
+    checkHighlighting(checkWarnings, checkInformation, checkWeakWarnings)
+  }
+
+  /**
+   * Collects the highlighting and compares it with [data].
+   * Override this to wait for asynchronous highlighting sources, for example the LSP diagnostics.
+   */
+  protected open fun CodeInsightTestFixture.collectAndCheckExpectedHighlighting(data: ExpectedHighlightingData) {
+    (this as CodeInsightTestFixtureImpl).collectAndCheckHighlighting(data)
   }
 
   protected fun CodeInsightTestFixture.checkHighlightingEx(
@@ -590,7 +633,7 @@ abstract class PolySymbolsTestCase(mode: HybridTestMode = HybridTestMode.BasePla
       SyntaxTraverser.psiTraverser(myFixture.getFile())
         .forEach { if (it is PsiLanguageInjectionHost) injectedLanguageManager.getInjectedPsiFiles(it) }
     }
-    (this as CodeInsightTestFixtureImpl).collectAndCheckHighlighting(data)
+    collectAndCheckExpectedHighlighting(data)
   }
 
   protected fun doParameterInfoTest(
@@ -823,19 +866,7 @@ abstract class PolySymbolsTestCase(mode: HybridTestMode = HybridTestMode.BasePla
       configureCodeStyleSettings = configureCodeStyleSettings,
     ) {
       signature?.let { moveToOffsetBySignature(it) }
-      if (canRenamePolySymbolAtCaret()) {
-        renamePolySymbol(newName)
-      }
-      else {
-        var targetElement = TargetElementUtil.findTargetElement(
-          editor, TargetElementUtil.ELEMENT_NAME_ACCEPTED or TargetElementUtil.REFERENCED_ELEMENT_ACCEPTED)
-        if (targetElement == null)
-          throw AssertionError("No Symbol or PSI Element to rename at caret position.")
-        targetElement = RenamePsiElementProcessor.forElement(targetElement)
-          .substituteElementToRename(targetElement, editor)
-        val renameProcessor = RenameProcessor(project, targetElement!!, newName, searchCommentsAndText, searchCommentsAndText)
-        renameProcessor.run()
-      }
+      renameSymbolAtCaret(newName, searchCommentsAndText)
     }
   }
 
@@ -915,6 +946,14 @@ abstract class PolySymbolsTestCase(mode: HybridTestMode = HybridTestMode.BasePla
      * ignoring any FileComparisonFailedError.
      */
     fun performHighlighting()
+
+    fun checkHighlighting(
+      expectedDataFile: String,
+      checkWarnings: Boolean = true,
+      checkInfos: Boolean = false,
+      checkWeakWarnings: Boolean = true,
+      ignoreExtraHighlighting: Boolean = false,
+    )
 
     val editor: Editor
   }

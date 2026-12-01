@@ -1,7 +1,11 @@
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.maven.completion` start
+content_module_jar(module = ":completion")
+### auto-generated section `dev intellij.maven.completion` end
 
 ### auto-generated section `build intellij.maven.completion` start
-
 jvm_library(
     name = "completion",
     srcs = glob(
@@ -25,7 +29,6 @@ jvm_library(
         "//platform/core-api:core",
         "//platform/projectModel-api:projectModel",
         "//plugins/maven",
-        "//plugins/repository-search/common",
         "//xml/xml-psi-api:psi",
         "//platform/analysis-impl",
         "//platform/lang-impl",
@@ -38,6 +41,7 @@ jvm_library(
         "//platform/editor-ui-api:editor-ui",
         "//platform/util:util-ui",
         "//platform/lang-api:lang",
+        "//platform/platform-impl:ide-impl",
     ],
 )
 
@@ -57,7 +61,6 @@ jvm_library(
         "//platform/core-api:core_test_lib",
         "//platform/projectModel-api:projectModel_test_lib",
         "//plugins/maven:maven_test_lib",
-        "//plugins/repository-search/common:common_test_lib",
         "//xml/xml-psi-api:psi_test_lib",
         "//platform/analysis-impl:analysis-impl_test_lib",
         "//platform/lang-impl:lang-impl_test_lib",
@@ -70,6 +73,7 @@ jvm_library(
         "//platform/editor-ui-api:editor-ui_test_lib",
         "//platform/util:util-ui_test_lib",
         "//platform/lang-api:lang_test_lib",
+        "//platform/platform-impl:ide-impl_test_lib",
     ],
 )
 ### auto-generated section `build intellij.maven.completion` end
@@ -78,6 +82,7 @@ jvm_library(
 exports_files(
     [
         "intellij.maven.completion.iml",
+        "resources/intellij.maven.completion.xml",
     ],
     visibility = ["//visibility:public"],
 )

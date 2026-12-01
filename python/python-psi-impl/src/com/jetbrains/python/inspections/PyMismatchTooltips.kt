@@ -4,11 +4,7 @@ package com.jetbrains.python.inspections
 import com.intellij.codeInspection.util.InspectionMessage
 import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.NlsSafe
-import com.intellij.openapi.util.text.HtmlBuilder
 import com.intellij.openapi.util.text.HtmlChunk
-import com.intellij.ui.ColorUtil
-import com.intellij.util.ui.NamedColorUtil
-import com.intellij.util.ui.UIUtil
 import com.jetbrains.python.PyNames
 import com.jetbrains.python.PyPsiBundle
 import com.jetbrains.python.documentation.PythonDocumentationProvider
@@ -18,8 +14,9 @@ import com.jetbrains.python.psi.PyFunction
 import com.jetbrains.python.psi.PyKeywordArgument
 import com.jetbrains.python.psi.types.PyCallableParameter
 import com.jetbrains.python.psi.types.PyType
+import com.jetbrains.python.psi.types.PyTypeRendererFeature
 import com.jetbrains.python.psi.types.TypeEvalContext
-import org.jetbrains.annotations.Nls
+import com.jetbrains.python.psi.types.isUnknown
 
 /**
  * Shared logic and messaging for "this call matches none of the candidate signatures" inspection reports,
@@ -38,9 +35,87 @@ import org.jetbrains.annotations.Nls
  * the Problems view and batch mode) carries the same content without styling.
  */
 internal object PyMismatchTooltips {
-  /** One rendered cell — a provided argument type or an expected parameter — and whether it matched. */
-  @JvmRecord
-  data class Slot(@NlsSafe val text: String, val matched: Boolean)
+  /**
+   * One provided argument or expected parameter: a [name] part (a `keyword=` for arguments, a `name: ` for
+   * parameters, or empty) followed by its type. The type is carried as a [PyType] — never just a rendered string —
+   * so the grid can ALWAYS colour and link it; a slot that shows a type without one cannot be built. Construct
+   * slots only through [argument]/[parameter]/[ofType] (the constructor is private), which derive the displayed
+   * [type] name from the [PyType], so the name and the type can never diverge.
+   */
+  class Slot private constructor(
+    @NlsSafe val name: String,
+    val pyType: PyType?,
+    @NlsSafe val type: String,
+    /** The type name for the aligned grid tooltip: identical to [type] except that literals are shown bare (`1`, not
+     *  `Literal[1]`), which the diff prefers. The plain-text [text]/description keeps the full [type]. */
+    @NlsSafe val gridType: String,
+    val matched: Boolean,
+    /** Whether the parameter NAME is highlighted too — set for a wholly missing (unfilled) parameter, where the
+     *  whole parameter is the incompatibility, not just its type (a plain type mismatch highlights only the type). */
+    val nameMismatch: Boolean = false,
+  ) {
+    /** The plain `name + type` text, for the Problems-view description. */
+    @get:NlsSafe val text: String get() = name + type
+
+    companion object {
+      /** A provided argument rendered as `type` or `keyword=type`. An argument always has an (inferred) type, so it
+       *  is always rendered — `getTypeName` shows `Any` when it can't be determined. */
+      @JvmStatic
+      fun argument(argument: PyExpression, type: PyType?, context: TypeEvalContext, matched: Boolean): Slot {
+        val name = (argument as? PyKeywordArgument)?.keyword?.let { "$it=" } ?: ""
+        return Slot(name, type, typeName(type, context), bareTypeName(type, context), matched)
+      }
+
+      /** An expected parameter using its DECLARED type: an unannotated parameter (a null type) shows just its name,
+       *  with no `: type`. [nameMismatch] highlights the name for a wholly missing parameter. */
+      @JvmStatic
+      @JvmOverloads
+      fun parameter(parameter: PyCallableParameter, context: TypeEvalContext, matched: Boolean, nameMismatch: Boolean = false): Slot {
+        val type = parameter.getType(context)
+        val render = !type.isUnknown
+        return of(parameter, type, if (render) typeName(type, context) else null,
+                  if (render) bareTypeName(type, context) else null, matched, nameMismatch)
+      }
+
+      /** An expected parameter shown with a specific [type] (e.g. one substituted at the call site) rather than its
+       *  declared one — always rendered (`getTypeName` shows `Any` when unknown). The [type] is REQUIRED, so its
+       *  colour and link are never dropped. */
+      @JvmStatic
+      @JvmOverloads
+      fun parameter(parameter: PyCallableParameter, type: PyType?, context: TypeEvalContext, matched: Boolean, nameMismatch: Boolean = false): Slot =
+        of(parameter, type, typeName(type, context), bareTypeName(type, context), matched, nameMismatch)
+
+      /** A bare type with no parameter name (an expected position whose parameter is unknown). */
+      @JvmStatic
+      fun ofType(type: PyType?, context: TypeEvalContext, matched: Boolean): Slot =
+        Slot("", type, typeName(type, context), bareTypeName(type, context), matched)
+
+      @NlsSafe
+      private fun typeName(type: PyType?, context: TypeEvalContext): String =
+        PythonDocumentationProvider.getTypeName(type, context)
+
+      /** The grid's type name: literals shown bare (`1`, not `Literal[1]`). */
+      @NlsSafe
+      private fun bareTypeName(type: PyType?, context: TypeEvalContext): String =
+        PythonDocumentationProvider.getTypeName(type, context, PyTypeRendererFeature.BARE_LITERAL)
+
+      /** Assembles a parameter slot: `name: typeName` when [typeName] is given (an explicit/declared type), or just
+       *  the name when it is null (an unannotated parameter); always carries [type] for the grid to colour + link. */
+      private fun of(parameter: PyCallableParameter, type: PyType?, @NlsSafe typeName: String?, @NlsSafe bareTypeName: String?,
+                     matched: Boolean, nameMismatch: Boolean): Slot {
+        val prefix = containerPrefix(parameter)
+        val name = parameter.name ?: return Slot("", type, typeName.orEmpty(), bareTypeName.orEmpty(), matched, nameMismatch)
+        return if (typeName == null) Slot("$prefix$name", type, "", "", matched, nameMismatch)
+               else Slot("$prefix$name: ", type, typeName, bareTypeName.orEmpty(), matched, nameMismatch)
+      }
+    }
+  }
+
+  /** The `*`/`**` prefix for a positional/keyword container parameter, or empty for an ordinary parameter. */
+  @JvmStatic
+  @NlsSafe
+  fun containerPrefix(parameter: PyCallableParameter): String =
+    if (parameter.isPositionalContainer) "*" else if (parameter.isKeywordContainer) "**" else ""
 
   /**
    * The header naming the single common callee (rendered with the name as a `<code>` span in the tooltip and
@@ -68,95 +143,81 @@ internal object PyMismatchTooltips {
 
   /** Flat one-line description for the Problems view and batch mode. */
   @JvmStatic
+  @JvmOverloads
   @InspectionMessage
   fun description(
     header: PyInspectionMessages.ProblemMessage,
     argumentSlots: List<Slot>,
     expectedRows: List<List<Slot>>,
+    expectedTypeParameters: List<@NlsSafe String> = emptyList(),
   ): @InspectionMessage String {
-    val expected = expectedRows.joinToString(", ") { tupleText(it) }
+    @NlsSafe val expected = expectedRows.mapIndexed { i, row -> expectedTypeParameters.getOrElse(i) { "" } + tupleText(row) }
+      .joinToString(", ")
     return header.description + ". " +
            PyPsiBundle.message("INSP.type.checker.argument.types.label") + " " + tupleText(argumentSlots) + ". " +
            PyPsiBundle.message("INSP.type.checker.expected.one.of.label") + " " + expected
   }
 
-  /** Styled HTML tooltip for the editor hover. */
+  /**
+   * Styled HTML tooltip for the editor hover. The provided argument types and each candidate signature are
+   * rendered as aligned, code-styled rows (via [PyTypeDiffGrid]) so the arguments line up column-by-column with the
+   * parameters; the parts that match are muted and only the offending parts stand out.
+   */
   @JvmStatic
+  @JvmOverloads
   @NlsContexts.Tooltip
   fun tooltip(
     header: PyInspectionMessages.ProblemMessage,
     argumentSlots: List<Slot>,
     expectedRows: List<List<Slot>>,
+    expectedTypeParameters: List<@NlsSafe String> = emptyList(),
   ): @NlsContexts.Tooltip String {
-    val rows = mutableListOf(
-      row(PyPsiBundle.message("INSP.type.checker.argument.types.label"), codeTuple(argumentSlots.map { argumentChunk(it) }))
-    )
-    expectedRows.forEachIndexed { i, slots ->
-      val label = if (i == 0) PyPsiBundle.message("INSP.type.checker.expected.one.of.label") else ""
-      rows.add(row(label, codeTuple(slots.map { expectedChunk(it) })))
+    // When the structural diff is disabled, fall back to the plain description as the tooltip (no aligned grid).
+    if (!PyTypeDiff.diffTooltipsEnabled()) {
+      return HtmlChunk.text(description(header, argumentSlots, expectedRows, expectedTypeParameters)).wrapWith("html").toString()
     }
-    val headerHtml = header.tooltip.removeSurrounding("<html>", "</html>")
-    return HtmlBuilder()
-      .append(HtmlChunk.raw(headerHtml))
-      .append(HtmlBuilder().also { table -> rows.forEach(table::append) }.wrapWith("table"))
-      .wrapWith("html")
-      .toString()
+    val columnCount = (expectedRows + listOf(argumentSlots)).maxOf { it.size }
+    // The provided arguments are one PROVIDED (red) row; each candidate signature is an EXPECTED (green) row. So the
+    // overload report colours its mismatches exactly like the structural diff — red provided vs green expected, each
+    // over a background — because it goes through the SAME shared grid with each row tagged by its side. A generic
+    // candidate carries a leading `[T: bound]` type-parameter column (the argument row and non-generic candidates
+    // pad it), so the reader sees the type variables the signature is written in.
+    val rows = buildList {
+      add(PyTypeDiffGrid.Row(PyPsiBundle.message("INSP.type.checker.argument.types.label"),
+                             rowCells("", argumentSlots, columnCount), PyTypeDiffGrid.Side.PROVIDED))
+      expectedRows.forEachIndexed { i, row ->
+        val label = if (i == 0) PyPsiBundle.message("INSP.type.checker.expected.one.of.label") else ""
+        add(PyTypeDiffGrid.Row(label, rowCells(expectedTypeParameters.getOrElse(i) { "" }, row, columnCount), PyTypeDiffGrid.Side.EXPECTED))
+      }
+    }
+    @NlsSafe val headerHtml = header.tooltip.removeSurrounding("<html>", "</html>")
+    return PyTypeDiffGrid.tooltip(HtmlChunk.raw(headerHtml), rows)
   }
 
-  /** Renders a provided argument as `type` or `keyword=type`. */
-  @JvmStatic
+  /**
+   * A `(slot, slot, …)` tuple rendered as [PyTypeDiffGrid] cells. Each slot becomes a right-aligned name cell and a
+   * type cell (so the types line up); an unmatched slot's type is red, but its name is never highlighted.
+   */
+  private fun rowCells(@NlsSafe typeParameters: String, slots: List<Slot>, columnCount: Int): List<PyTypeDiffGrid.Cell> {
+    // A leading `[T: bound]` column, present only on generic candidates; the argument row and non-generic candidates
+    // pass an empty prefix (padded to this column's width) so every `(` still lines up.
+    val cells = mutableListOf(PyTypeDiffGrid.value(typeParameters, mismatch = false), PyTypeDiffGrid.delim("("))
+    for (i in 0 until columnCount) {
+      val slot = slots.getOrNull(i)
+      val suffix = if (i < slots.lastIndex) ", " else ""
+      if (slot == null) {
+        cells.add(PyTypeDiffGrid.delim(""))
+        cells.add(PyTypeDiffGrid.delim(""))
+      }
+      else {
+        cells.add(PyTypeDiffGrid.value(slot.name, mismatch = slot.nameMismatch, alignRight = true))
+        cells.add(PyTypeDiffGrid.typeValue(slot.pyType, slot.gridType, mismatch = !slot.matched, suffix = suffix))
+      }
+    }
+    cells.add(PyTypeDiffGrid.delim(")"))
+    return cells
+  }
+
   @NlsSafe
-  fun actualArgumentText(argument: PyExpression, type: PyType?, context: TypeEvalContext): @NlsSafe String {
-    val typeName = PythonDocumentationProvider.getTypeName(type, context)
-    if (argument is PyKeywordArgument) {
-      argument.keyword?.let { return "$it=$typeName" }
-    }
-    return typeName
-  }
-
-  /** Renders an expected parameter as `name: type` (with `*`/`**` for containers, just `name` when untyped). */
-  @JvmStatic
-  @NlsSafe
-  fun parameterText(parameter: PyCallableParameter, context: TypeEvalContext): @NlsSafe String {
-    val type = parameter.getType(context)
-    val typeName = if (type == null) null else PythonDocumentationProvider.getTypeName(type, context)
-    val name = parameter.name ?: return typeName.orEmpty()
-    val prefix = if (parameter.isPositionalContainer) "*" else if (parameter.isKeywordContainer) "**" else ""
-    return if (typeName == null) "$prefix$name" else "$prefix$name: $typeName"
-  }
-
-  private val mutedStyle: String get() = "color: " + ColorUtil.toHtmlColor(UIUtil.getContextHelpForeground()) + ";"
-  private val errorStyle: String get() = "color: " + ColorUtil.toHtmlColor(NamedColorUtil.getErrorForeground()) + ";"
-  private val labelStyle: String get() = "$mutedStyle padding: 0px 8px 0px 4px;"
-
-  /** A provided-argument cell: muted when it maps somewhere, error-bold when it matches no candidate. */
-  private fun argumentChunk(slot: Slot): HtmlChunk {
-    val text = HtmlChunk.text(slot.text)
-    return if (slot.matched) text.wrapWith(HtmlChunk.span().style(mutedStyle))
-    else text.bold().wrapWith(HtmlChunk.span().style(errorStyle))
-  }
-
-  /** An expected-parameter cell: muted when a matching argument was provided, bold when it was not. */
-  private fun expectedChunk(slot: Slot): HtmlChunk {
-    val text = HtmlChunk.text(slot.text)
-    return if (slot.matched) text.wrapWith(HtmlChunk.span().style(mutedStyle)) else text.bold()
-  }
-
-  private fun row(@Nls label: String, value: HtmlChunk): HtmlChunk = HtmlChunk.tag("tr").children(
-    HtmlChunk.tag("td").style(labelStyle).addText(label),
-    HtmlChunk.tag("td").child(value),
-  )
-
-  private fun codeTuple(cells: List<HtmlChunk>): HtmlChunk {
-    val builder = HtmlBuilder()
-    builder.append(HtmlChunk.span().style(mutedStyle).addText("("))
-    for ((i, cell) in cells.withIndex()) {
-      if (i > 0) builder.append(HtmlChunk.span().style(mutedStyle).addText(", "))
-      builder.append(cell)
-    }
-    builder.append(HtmlChunk.span().style(mutedStyle).addText(")"))
-    return builder.wrapWith("code")
-  }
-
   private fun tupleText(slots: List<Slot>): String = slots.joinToString(", ", "(", ")") { it.text }
 }

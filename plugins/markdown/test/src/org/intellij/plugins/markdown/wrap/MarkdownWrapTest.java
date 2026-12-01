@@ -63,6 +63,11 @@ public class MarkdownWrapTest extends BasePlatformTestCase {
     doTest("a b c");
   }
 
+  /** Fence content is literal, so a `#` at the start of a fenced line is not a header and the line is wrappable. */
+  public void testWrapInCodeFenceWithHash() {
+    doTest("a b c");
+  }
+
   public void testWrapInCodeFenceInQuotes() {
     doTest("a b c d e f");
   }
@@ -75,17 +80,43 @@ public class MarkdownWrapTest extends BasePlatformTestCase {
     doTest("synchronization");
   }
 
+  public void testWrapInSetextHeader() {
+    doTest("synchronization");
+  }
+
 
   public void testWrapInTable() {
     doTest("synchronization");
+  }
+
+  /** A `|` outside of a table does not make the line a table row, so wrapping is still allowed. */
+  public void testWrapWithPipeInText() {
+    doTest("a b c");
   }
 
   public void testWrapDoesNotBreakLink() {
     doTest("a");
   }
 
+  public void testWrapDoesNotBreakBareUrl() {
+    doTest("a");
+  }
+
+  /**
+   * The fixture places the address at the right margin after typing one character.
+   * The trailing space stays before the newline because the rule wraps after a space.
+   */
+  public void testWrapDoesNotBreakIpv4() {
+    doTest("a");
+  }
+
   public void testWrapDoesNotBreakLinkWhenTypingInsideLink() {
     doTest("X");
+  }
+
+  /** Markdown has no string literals, so the word before the wrap stays on the line while it fits in the right margin. */
+  public void testWrapKeepsPrecedingWordThatFits() {
+    doTest("t");
   }
 
   public void testPasteIntoLineWithLinkDoesNotAssert() {

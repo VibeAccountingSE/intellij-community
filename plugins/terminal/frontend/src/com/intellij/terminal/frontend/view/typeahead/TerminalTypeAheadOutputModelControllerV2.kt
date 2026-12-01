@@ -24,6 +24,7 @@ import org.jetbrains.plugins.terminal.block.output.TextStyleAdapter
 import org.jetbrains.plugins.terminal.block.util.TerminalDataContextUtils.isReworkedTerminalEditor
 import org.jetbrains.plugins.terminal.session.impl.TerminalContentUpdatedEvent
 import org.jetbrains.plugins.terminal.session.impl.TerminalCursorPositionChangedEvent
+import org.jetbrains.plugins.terminal.session.impl.dto.Osc8HyperlinkDto
 import org.jetbrains.plugins.terminal.session.impl.dto.StyleRangeDto
 import org.jetbrains.plugins.terminal.session.impl.dto.toDto
 import org.jetbrains.plugins.terminal.util.getNow
@@ -295,8 +296,9 @@ class TerminalTypeAheadOutputModelControllerV2(
   }
 
   private fun updateOutputModel(update: Runnable) {
-    val lookup = LookupManager.getInstance(project).activeLookup
-    if (lookup != null && lookup.editor.isReworkedTerminalEditor) {
+    // No lookup service means no lookup: do not create the service on the first output.
+    val lookup = project.getServiceIfCreated(LookupManager::class.java)?.activeLookup
+    if (lookup != null && lookup.topLevelEditor.isReworkedTerminalEditor) {
       lookup.performGuardedChange(update)
     }
     else {
@@ -324,15 +326,29 @@ class TerminalTypeAheadOutputModelControllerV2(
         ))
       }
     }
+    // Offsets are relative to `startOffset` (== the start of `firstLineIndex`), same as the styles above.
+    val osc8Hyperlinks = model.getOsc8Hyperlinks().map { link ->
+      Osc8HyperlinkDto(
+        startOffset = link.startOffset - model.startOffset,
+        endOffset = link.endOffset - model.startOffset,
+        uri = link.uri,
+      )
+    }
     val cursorOffset = model.cursorOffset
     val lineIndex = model.getLineByOffset(cursorOffset)
     val lineStart = model.getStartOfLine(lineIndex)
+    // The screen top is carried over unchanged: a prediction never moves the screen.
+    val screenTopLine = model.getLineByOffset(model.screenTopOffset)
+    val screenTopLineStart = model.getStartOfLine(screenTopLine)
     return TerminalContentUpdatedEvent(
       text = text,
       styles = styles,
       startLineLogicalIndex = model.firstLineIndex.toAbsolute(),
       cursorLogicalLineIndex = lineIndex.toAbsolute(),
-      cursorColumnIndex = (cursorOffset - lineStart).toInt()
+      cursorColumnIndex = (cursorOffset - lineStart).toInt(),
+      screenTopLogicalLineIndex = screenTopLine.toAbsolute(),
+      screenTopColumnIndex = (model.screenTopOffset - screenTopLineStart).toInt(),
+      osc8Hyperlinks = osc8Hyperlinks,
     )
   }
 

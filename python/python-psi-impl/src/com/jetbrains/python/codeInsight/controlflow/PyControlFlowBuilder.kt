@@ -28,6 +28,8 @@ import com.intellij.psi.PsiNamedElement
 import com.intellij.psi.util.PsiTreeUtil
 import com.jetbrains.python.PyNames
 import com.jetbrains.python.PyTokenTypes
+import com.jetbrains.python.codeInsight.PyCodeInsightCounters
+import com.jetbrains.python.codeInsight.PyCodeInsightCounters.Counter
 import com.jetbrains.python.psi.LanguageLevel
 import com.jetbrains.python.psi.PyAnnotation
 import com.jetbrains.python.psi.PyAsPattern
@@ -115,6 +117,8 @@ open class PyControlFlowBuilder(private val myLanguageLevel: LanguageLevel?) : P
   fun buildControlFlow(owner: ScopeOwner): PyControlFlow {
     val flow = builder.build(this, owner)
     val instructions = flow.instructions
+    PyCodeInsightCounters.inc(Counter.CFG_BUILDS)
+    PyCodeInsightCounters.add(Counter.CFG_INSTRUCTIONS, instructions.size.toLong())
     for (i in instructions.indices) {
       check(i == instructions[i]!!.num())
     }
@@ -579,10 +583,11 @@ open class PyControlFlowBuilder(private val myLanguageLevel: LanguageLevel?) : P
   }
 
   override fun visitPyPrefixExpression(node: PyPrefixExpression) {
-    if (myTrueFalseNodes != null && node.operator === PyTokenTypes.NOT_KEYWORD) {
+    val trueFalseNodes = myTrueFalseNodes
+    if (trueFalseNodes != null && node.operator === PyTokenTypes.NOT_KEYWORD) {
       val operand = node.operand
       if (operand != null) {
-        visitCondition(operand, myTrueFalseNodes!!.falseNode, myTrueFalseNodes!!.trueNode)
+        visitCondition(operand, trueFalseNodes.falseNode, trueFalseNodes.trueNode)
       }
     }
     else {
@@ -602,14 +607,15 @@ open class PyControlFlowBuilder(private val myLanguageLevel: LanguageLevel?) : P
       val trueNode: Instruction?
       val falseNode: Instruction?
       val exitNode: Instruction?
-      if (myTrueFalseNodes == null) {
+      val trueFalseNodes = myTrueFalseNodes
+      if (trueFalseNodes == null) {
         exitNode = addTransparentInstruction()
         falseNode = exitNode
         trueNode = falseNode
       }
       else {
-        trueNode = myTrueFalseNodes!!.trueNode
-        falseNode = myTrueFalseNodes!!.falseNode
+        trueNode = trueFalseNodes.trueNode
+        falseNode = trueFalseNodes.falseNode
         exitNode = null
       }
 
@@ -1177,6 +1183,12 @@ open class PyControlFlowBuilder(private val myLanguageLevel: LanguageLevel?) : P
       expression = PyPsiUtils.flattenParens(expression)
       if (expression is PyPrefixExpression && expression.operator === PyTokenTypes.NOT_KEYWORD) {
         return isTypeCheckingCondition(expression.operand)
+      }
+      // A compound condition such as `TYPE_CHECKING or not USE_EXTENSIONS` is type-checking related if any
+      // operand is, since the branch taken under a type checker then differs from the one taken at runtime.
+      if (expression is PyBinaryExpression &&
+          (expression.operator === PyTokenTypes.AND_KEYWORD || expression.operator === PyTokenTypes.OR_KEYWORD)) {
+        return isTypeCheckingCondition(expression.leftExpression) || isTypeCheckingCondition(expression.rightExpression)
       }
       return PyEvaluator.isTypeCheckingExpression(expression)
     }

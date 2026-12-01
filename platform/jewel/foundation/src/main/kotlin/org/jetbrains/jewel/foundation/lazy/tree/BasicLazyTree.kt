@@ -49,84 +49,7 @@ import org.jetbrains.jewel.foundation.state.SelectableComponentState
 /**
  * Renders a lazy tree view based on the provided tree data structure.
  *
- * @param tree The tree structure to be rendered.
- * @param selectionMode The selection mode for the tree nodes.
- * @param onElementClick Callback function triggered when a tree node is clicked.
- * @param elementBackgroundFocused The background color of a tree node when focused.
- * @param elementBackgroundSelectedFocused The background color of a selected tree node when focused.
- * @param elementBackgroundSelected The background color of a selected tree node.
- * @param indentSize The size of the indent for each level of the tree node.
- * @param elementBackgroundCornerSize The corner size of the background shape of a tree node.
- * @param elementPadding The padding for the entire tree node.
- * @param elementContentPadding The padding for the content within a tree node.
- * @param elementMinHeight The minimum height of a tree node.
- * @param chevronContentGap The gap between the chevron icon and the node content.
- * @param treeState The state object for managing the tree view state.
- * @param modifier Optional modifier for styling or positioning the tree view.
- * @param onElementDoubleClick Callback function triggered when a tree node is double-clicked.
- * @param onSelectionChange Callback function triggered when the selected tree nodes change.
- * @param platformDoubleClickDelay The duration between two consecutive clicks to be considered a double-click.
- * @param keyActions The key binding actions for the tree view.
- * @param pointerEventScopedActions The pointer event actions for the tree view.
- * @param chevronContent The composable function responsible for rendering the chevron icon.
- * @param nodeContent The composable function responsible for rendering the content of a tree node.
- * @composable
- */
-@Suppress("UNCHECKED_CAST", "ComposableParamOrder")
-@Composable
-@Deprecated("Use BasicLazyTree with 'interactionSource' parameter instead", level = DeprecationLevel.HIDDEN)
-public fun <T> BasicLazyTree(
-    tree: Tree<T>,
-    selectionMode: SelectionMode = SelectionMode.Multiple,
-    onElementClick: (Tree.Element<T>) -> Unit,
-    elementBackgroundFocused: Color,
-    elementBackgroundSelectedFocused: Color,
-    elementBackgroundSelected: Color,
-    indentSize: Dp,
-    elementBackgroundCornerSize: CornerSize,
-    elementPadding: PaddingValues,
-    elementContentPadding: PaddingValues,
-    elementMinHeight: Dp,
-    chevronContentGap: Dp,
-    treeState: TreeState = rememberTreeState(),
-    modifier: Modifier = Modifier,
-    onElementDoubleClick: (Tree.Element<T>) -> Unit,
-    onSelectionChange: (List<Tree.Element<T>>) -> Unit,
-    platformDoubleClickDelay: Duration = 500.milliseconds,
-    keyActions: KeyActions = DefaultTreeViewKeyActions(treeState),
-    pointerEventScopedActions: PointerEventActions = remember { DefaultTreeViewPointerEventAction(treeState) },
-    chevronContent: @Composable (nodeState: TreeElementState) -> Unit,
-    nodeContent: @Composable (SelectableLazyItemScope.(Tree.Element<T>) -> Unit),
-) {
-    BasicLazyTree(
-        tree = tree,
-        elementBackgroundFocused = elementBackgroundFocused,
-        elementBackgroundSelectedFocused = elementBackgroundSelectedFocused,
-        elementBackgroundSelected = elementBackgroundSelected,
-        indentSize = indentSize,
-        elementBackgroundCornerSize = elementBackgroundCornerSize,
-        elementPadding = elementPadding,
-        elementContentPadding = elementContentPadding,
-        elementMinHeight = elementMinHeight,
-        chevronContentGap = chevronContentGap,
-        onElementClick = onElementClick,
-        onElementDoubleClick = onElementDoubleClick,
-        onSelectionChange = onSelectionChange,
-        modifier = modifier,
-        selectionMode = selectionMode,
-        treeState = treeState,
-        platformDoubleClickDelay = platformDoubleClickDelay,
-        keyActions = keyActions,
-        pointerEventScopedActions = pointerEventScopedActions,
-        chevronContent = chevronContent,
-        nodeContent = nodeContent,
-        interactionSource = remember { MutableInteractionSource() },
-    )
-}
-
-/**
- * Renders a lazy tree view based on the provided tree data structure.
- *
+ * @param T the type of data held by each tree element.
  * @param tree The tree structure to be rendered.
  * @param elementBackgroundFocused The background color of a tree node when focused.
  * @param elementBackgroundSelectedFocused The background color of a selected tree node when focused.
@@ -333,9 +256,16 @@ private fun Modifier.elementBackground(
         shape = backgroundShape,
     )
 
+/**
+ * Encodes the visual state of a tree element as a bit mask, including enabled, focused, expanded, pressed, hovered,
+ * active, and selected flags.
+ */
 @Immutable
 @JvmInline
-public value class TreeElementState(public val state: ULong) : FocusableComponentState, SelectableComponentState {
+public value class TreeElementState(
+    /** The raw bit mask encoding all state flags for this tree element. */
+    public val state: ULong
+) : FocusableComponentState, SelectableComponentState {
     @Stable
     override val isActive: Boolean
         get() = state and Active != 0UL
@@ -360,6 +290,7 @@ public value class TreeElementState(public val state: ULong) : FocusableComponen
     override val isSelected: Boolean
         get() = state and Selected != 0UL
 
+    /** Whether the node is expanded. */
     @Stable
     public val isExpanded: Boolean
         get() = state and Expanded != 0UL
@@ -368,6 +299,17 @@ public value class TreeElementState(public val state: ULong) : FocusableComponen
         "${javaClass.simpleName}(enabled=$isEnabled, focused=$isFocused, expanded=$isExpanded, " +
             "pressed=$isPressed, hovered=$isHovered, active=$isActive, selected=$isSelected)"
 
+    /**
+     * Returns a copy of this [TreeElementState] with the given fields replaced by their new values.
+     *
+     * @param enabled Whether the element is enabled.
+     * @param focused Whether the element is focused.
+     * @param expanded Whether the element is expanded.
+     * @param pressed Whether the element is pressed.
+     * @param hovered Whether the element is hovered.
+     * @param active Whether the element's parent list is active (focused).
+     * @param selected Whether the element is selected.
+     */
     public fun copy(
         enabled: Boolean = isEnabled,
         focused: Boolean = isFocused,
@@ -387,11 +329,23 @@ public value class TreeElementState(public val state: ULong) : FocusableComponen
             selected = selected,
         )
 
+    /** State bit constants and the [of] factory for constructing [TreeElementState] values. */
     public companion object {
         private const val EXPANDED_BIT_OFFSET = CommonStateBitMask.FIRST_AVAILABLE_OFFSET
 
         private val Expanded = 1UL shl EXPANDED_BIT_OFFSET
 
+        /**
+         * Constructs a [TreeElementState] from individual boolean flags.
+         *
+         * @param enabled Whether the element is enabled.
+         * @param focused Whether the element is focused.
+         * @param expanded Whether the node is expanded.
+         * @param hovered Whether the element is hovered.
+         * @param pressed Whether the element is pressed.
+         * @param active Whether the element's parent list is active (focused).
+         * @param selected Whether the element is selected.
+         */
         public fun of(
             enabled: Boolean = true,
             focused: Boolean = false,

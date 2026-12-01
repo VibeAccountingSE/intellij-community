@@ -31,6 +31,9 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 public abstract class DaemonCodeAnalyzerEx extends DaemonCodeAnalyzer {
@@ -90,24 +93,6 @@ public abstract class DaemonCodeAnalyzerEx extends DaemonCodeAnalyzer {
                                           int endOffset,
                                           @NotNull Processor<? super HighlightInfo> processor) {
     return processHighlights(model, project, minSeverity, startOffset, endOffset, CodeInsightContexts.anyContext(), processor);
-  }
-
-  /**
-   * Do not perform any meaningful work inside the processor because iteration is performed under MarkupModel lock
-   */
-  static boolean processHighlightsOverlappingOutside(@NotNull MarkupModelEx model,
-                                                     int startOffset,
-                                                     int endOffset,
-                                                     @NotNull CodeInsightContext context,
-                                                     @NotNull Processor<? super HighlightInfo> processor) {
-    ThreadingAssertions.softAssertReadAccess();
-    return model.processRangeHighlightersOutside(startOffset, endOffset, marker -> {
-      HighlightInfo info = HighlightInfo.fromRangeHighlighter(marker);
-      return info == null ||
-             info.getHighlighter() != marker ||
-             !CodeInsightContextHighlightingUtil.acceptRangeHighlighter(context, marker) ||
-             processor.process(info);
-    });
   }
 
   public abstract boolean hasVisibleLightBulbOrPopup();
@@ -206,4 +191,15 @@ public abstract class DaemonCodeAnalyzerEx extends DaemonCodeAnalyzer {
                                                               @NotNull ProperTextRange visibleRange,
                                                               boolean canChangeFileSilently,
                                                               @NotNull Consumer<? super @NotNull HighlightingSession> runnable);
+
+  /**
+   * Blocks until all pending external annotators (e.g. ClangTidyAnnotator) have written their
+   * results to the {@link com.intellij.openapi.editor.impl.DocumentMarkupModel}.
+   * No-op by default; overridden in {@code DaemonCodeAnalyzerImpl}.
+   */
+  @ApiStatus.Internal
+  @RequiresBackgroundThread
+  public void waitForExternalAnnotators(long timeout, @NotNull TimeUnit unit)
+      throws ExecutionException, InterruptedException, TimeoutException {
+  }
 }

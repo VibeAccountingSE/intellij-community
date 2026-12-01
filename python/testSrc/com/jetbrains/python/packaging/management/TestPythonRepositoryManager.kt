@@ -2,19 +2,21 @@
 package com.jetbrains.python.packaging.management
 
 import com.intellij.openapi.project.Project
+import com.jetbrains.python.Result
 import com.jetbrains.python.errorProcessing.PyResult
-import com.jetbrains.python.packaging.PyPackageVersion
+import com.intellij.python.requirements.PyPackageVersion
 import com.jetbrains.python.packaging.PyRequirement
 import com.jetbrains.python.packaging.cache.PythonPackageSearchResult
 import com.jetbrains.python.packaging.cache.impl.InMemorySearchPage
 import com.jetbrains.python.packaging.common.PythonPackageDetails
 import com.jetbrains.python.packaging.common.PythonRepositoryPackageSpecification
+import com.jetbrains.python.packaging.management.PythonRepositoryManager.PythonRepositoryIOError
 import com.jetbrains.python.packaging.repository.PyPiPackageRepository
 import com.jetbrains.python.packaging.repository.PyPackageRepository
 import org.jetbrains.annotations.TestOnly
 
 @TestOnly
-class TestPythonRepositoryManager(
+internal class TestPythonRepositoryManager(
   override val project: Project,
 ) : PythonRepositoryManager {
 
@@ -22,7 +24,10 @@ class TestPythonRepositoryManager(
   private var packageDetails: PythonPackageDetails? = null
 
   private var packageVersions = mapOf<String, List<String>>()
-  override suspend fun findPackageSpecification(requirement: PyRequirement, repository: PyPackageRepository?): PythonRepositoryPackageSpecification {
+  override suspend fun findPackageSpecification(
+    requirement: PyRequirement,
+    repository: PyPackageRepository?,
+  ): PythonRepositoryPackageSpecification {
     return PythonRepositoryPackageSpecification(repository ?: PyPiPackageRepository, requirement)
   }
 
@@ -43,7 +48,7 @@ class TestPythonRepositoryManager(
     return this
   }
 
-  override val repositories: List<PyPackageRepository>
+  override val allRepositories: List<PyPackageRepository>
     get() = listOf(TestPackageRepository(packageNames))
 
   override suspend fun getPackageDetails(packageName: String, repository: PyPackageRepository?): PyResult<PythonPackageDetails> {
@@ -51,11 +56,11 @@ class TestPythonRepositoryManager(
   }
 
 
-  override suspend fun refreshCaches() {
-  }
+  override suspend fun refreshCaches(): Result<Unit, PythonRepositoryIOError> =
+    Result.Success(Unit)
 
-  override suspend fun initCaches() {
-  }
+  override suspend fun initCaches(): Result<Unit, PythonRepositoryIOError> =
+    Result.Success(Unit)
 
   override suspend fun getVersions(packageName: String, repository: PyPackageRepository?): List<String> {
     return packageDetails?.availableVersions?.toList()?.ifEmpty { null } ?: packageVersions[packageName].orEmpty()
@@ -67,7 +72,9 @@ class TestPythonRepositoryManager(
 }
 
 internal class TestPackageRepository(private val packages: Set<String>) : PyPackageRepository("test repository", null, null) {
-  override fun search(needle: String, pageSize: Int): PythonPackageSearchResult {
+  override suspend fun search(needle: String, pageSize: Int): PythonPackageSearchResult {
     return InMemorySearchPage.resultFromMatches(packages.toList(), pageSize)
   }
+
+  override suspend fun hasPackage(name: String): Boolean = name in packages
 }

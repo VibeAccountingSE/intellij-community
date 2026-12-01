@@ -385,7 +385,7 @@ f:com.intellij.xdebugger.impl.ui.DebuggerUIUtil
 - s:repaintCurrentEditor(com.intellij.openapi.project.Project):V
 - s:setActionEnabled(com.intellij.openapi.actionSystem.AnActionEvent,Z):V
 - s:setTreeNodeValue(com.intellij.xdebugger.impl.ui.tree.nodes.XValueNodeImpl,com.intellij.xdebugger.XExpression,com.intellij.util.Consumer):V
-- s:showBreakpointEditor(com.intellij.openapi.project.Project,javax.swing.JComponent,java.awt.Point,javax.swing.JComponent,java.lang.Runnable,java.lang.Runnable,java.lang.Object):com.intellij.openapi.ui.popup.Balloon
+- s:showBreakpointEditor(com.intellij.openapi.project.Project,javax.swing.JComponent,java.awt.Point,javax.swing.JComponent,java.lang.Runnable,java.lang.Object):com.intellij.openapi.ui.popup.Balloon
 - s:showPopupForEditorLine(com.intellij.openapi.ui.popup.JBPopup,com.intellij.openapi.editor.Editor,I):V
 - s:showValuePopup(com.intellij.xdebugger.frame.XFullValueEvaluator,java.awt.event.MouseEvent,com.intellij.openapi.project.Project,com.intellij.openapi.editor.Editor):V
 - s:showXBreakpointEditorBalloon(com.intellij.openapi.project.Project,java.awt.Point,javax.swing.JComponent,Z,com.intellij.xdebugger.breakpoints.XBreakpoint):V
@@ -836,13 +836,3 @@ a:com.intellij.xdebugger.impl.ui.tree.nodes.XValueNodePresentationConfigurator$C
 - setFullValueEvaluator(com.intellij.xdebugger.frame.XFullValueEvaluator):V
 - setPresentation(javax.swing.Icon,com.intellij.xdebugger.frame.presentation.XValuePresentation,Z):V
 - setPresentation(javax.swing.Icon,java.lang.String,java.lang.String,Z):V
-c:com.intellij.xdebugger.impl.ui.tree.nodes.XValueTextRendererImpl
-- com.intellij.xdebugger.frame.presentation.XValuePresentation$XValueTextRenderer
-- com.intellij.xdebugger.impl.ui.tree.nodes.XValueTextRendererBase
-- <init>(com.intellij.ui.ColoredTextContainer):V
-- renderComment(java.lang.String):V
-- renderError(java.lang.String):V
-- p:renderRawValue(java.lang.String,com.intellij.openapi.editor.colors.TextAttributesKey):V
-- renderSpecialSymbol(java.lang.String):V
-- renderStringValue(java.lang.String,java.lang.String,I):V
-- renderValue(java.lang.String):V

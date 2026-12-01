@@ -21,6 +21,7 @@ import com.intellij.openapi.actionSystem.UiDataProvider;
 import com.intellij.openapi.actionSystem.ex.ActionUtil;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.options.BackedByPersistentState;
+import com.intellij.openapi.options.NoAutomaticReset;
 import com.intellij.openapi.options.Configurable;
 import com.intellij.openapi.options.ConfigurableGroup;
 import com.intellij.openapi.options.ConfigurationException;
@@ -72,7 +73,6 @@ import javax.swing.JPanel;
 import java.awt.AWTEvent;
 import java.awt.BorderLayout;
 import java.awt.Component;
-import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
@@ -158,7 +158,8 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
       @Override
       protected @NotNull Promise<? super Object> selectImpl(Configurable configurable) {
         SettingsEditor.this.filter.update(null);
-        return treeView.select(configurable);
+        treeView.refilterAndSelect(configurable);
+        return Promises.resolvedPromise();
       }
 
       @Override
@@ -236,11 +237,13 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
             if (modified != null) myLeaveState.put(oldConfigurable, modified);
           }
         }
+        SettingsDialogPerformanceTracker.startPageLoading();
         Promise<? super Object> result = editor.select(configurable);
         result.onSuccess(it -> {
           updateController(configurable);
           //requestFocusToEditor(); // TODO
           loadingDecorator.stopLoading();
+          SettingsDialogPerformanceTracker.finishPageReady();
         });
         return result;
       }
@@ -371,7 +374,6 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
     loadingDecorator.setOverlayBackground(LoadingDecorator.OVERLAY_BACKGROUND);
     myBanner = new ConfigurableEditorBanner(editor.getResetAction(), myBreadcrumbs);
     searchPanel.setBorder(JBUI.Borders.empty(7, 5, 6, 5));
-    myBanner.setBorder(JBUI.Borders.empty(11, 6, 0, 10));
     search.setBackground(UIUtil.SIDE_PANEL_BACKGROUND);
     searchPanel.setBackground(UIUtil.SIDE_PANEL_BACKGROUND);
     JComponent left = new JPanel(new BorderLayout());
@@ -507,7 +509,7 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
     search.getTextEditor().addFocusListener(spotlightRemover);
   }
 
-  private JComponent withHistoryToolbar(JComponent component) {
+  private JComponent withHistoryToolbar(SimpleBanner component) {
     DefaultActionGroup group = new DefaultActionGroup();
     group.add(ActionUtil.copyFrom(new BackAction(), "Back"));
     group.add(ActionUtil.copyFrom(new ForwardAction(), "Forward"));
@@ -516,17 +518,23 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
     }
     JComponent toolbar = ActionUtil.createToolbarComponent(this, ActionPlaces.SETTINGS_HISTORY, group, true);
     toolbar.setOpaque(false);
+    return createHeaderPanel(component, toolbar);
+  }
+
+  static @NotNull JComponent createHeaderPanel(@NotNull SimpleBanner banner, @NotNull JComponent toolbar) {
+    boolean useCenteredLayout = banner.usesCenteredLayout();
+    banner.setBorder(useCenteredLayout ? JBUI.Borders.empty(5, 6, 6, 10) : JBUI.Borders.empty(11, 6, 0, 10));
     JPanel panel = new JPanel(new GridBagLayout());
     panel.setOpaque(false);
     GridBagConstraints gbc = new GridBagConstraints();
     gbc.fill = GridBagConstraints.HORIZONTAL;
-    gbc.anchor = GridBagConstraints.NORTH;
+    gbc.anchor = useCenteredLayout ? GridBagConstraints.CENTER : GridBagConstraints.NORTH;
     gbc.gridx = 1;
     gbc.weightx = 1;
-    panel.add(component, gbc);
+    panel.add(banner, gbc);
     gbc.gridx = 2;
     gbc.weightx = 0;
-    gbc.insets = JBUI.insets(8, 2, 0, 0);
+    gbc.insets = useCenteredLayout ? JBUI.insetsLeft(2) : JBUI.insets(8, 2, 0, 0);
     panel.add(toolbar, gbc);
     return panel;
   }
@@ -564,6 +572,11 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
   @Override
   protected Action getResetAction() {
     return myResetAllAction;
+  }
+
+  /** Checks the current page for changes at once. Without this call, the editor checks a page only after a delay. */
+  public void checkCurrentModified() {
+    checkModified(filter.context.getCurrentConfigurable());
   }
 
   private void reset() {
@@ -632,7 +645,9 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
       boolean isModified = isModified();
       editor.getApplyAction().setEnabled(isModified);
       myResetAllAction.setEnabled(isModified);
-      editor.getResetAction().setEnabled(filter.context.isModified(configurable) || exception != null);
+      editor.getResetAction().setEnabled(
+        isResetActionEnabled(lastController, filter.context.isModified(configurable), exception != null)
+      );
       editor.setError(exception);
       editor.revalidate();
     }
@@ -653,14 +668,20 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
     return filter.context.getModified();
   }
 
+  static boolean isResetActionEnabled(@Nullable ConfigurableController controller, boolean modified, boolean hasError) {
+    return (controller == null || controller.isResetActionVisible()) && (modified || hasError);
+  }
+
   /**
    * Calls {@link Configurable#isModified()} on {@code configurable} and returns the result,
-   * or {@code null} if the call throws (with a warning logged).
-   * Some configurables throw before {@link Configurable#createComponent()} has been called —
-   * e.g. {@code CustomizationConfigurable} NPEs on a null panel, and
-   * {@code FileEncodingConfigurable} throws {@link AssertionError}.
+   * or {@code null} if {@link Configurable#createComponent()} has not been called yet
+   * (i.e. the configurable was never displayed) or if the call throws (with a warning logged).
    */
-  private static @Nullable Boolean isModifiedSafely(@NotNull Configurable configurable) {
+  private @Nullable Boolean isModifiedSafely(@NotNull Configurable configurable) {
+    if (editor.getContent(configurable) == null) {
+      LOG.debug("Configurable " + configurable.getDisplayName() + " was never displayed");
+      return null;
+    }
     try {
       return configurable.isModified();
     }
@@ -704,9 +725,14 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
     if (isModified == null) return;
     LOG.debug("resetUnmodifiedOnWindowFocus: current=" + current.getDisplayName() + ", leaveState=" + leaveState + ", isModified=" + isModified);
     if (leaveState == Boolean.FALSE && isModified) {
-      LOG.warn("resetUnmodifiedOnWindowFocus: resetting " + current.getDisplayName());
-      current.reset();
-      filter.context.fireReset(current);
+      if (ConfigurableWrapper.cast(NoAutomaticReset.class, current) != null) {
+        LOG.debug("resetUnmodifiedOnWindowFocus: skipping reset for " + current.getDisplayName() + " (NoAutomaticReset)");
+      }
+      else {
+        LOG.warn("resetUnmodifiedOnWindowFocus: resetting " + current.getDisplayName());
+        current.reset();
+        filter.context.fireReset(current);
+      }
     }
     detectExternalChangesOnFocusGain();
   }
@@ -797,6 +823,7 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
       lastController = controller;
       controller.setBanner(myBanner);
     }
+    updateStatus(configurable);
   }
 
   void checkModified(Configurable configurable) {

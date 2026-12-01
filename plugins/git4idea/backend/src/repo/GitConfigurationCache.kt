@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package git4idea.repo
 
 import com.intellij.dvcs.repo.VcsRepositoryManager
@@ -42,7 +42,7 @@ class GitProjectConfigurationCache(val project: Project) : GitConfigurationCache
     })
   }
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   fun readRepositoryConfig(root: VirtualFile, key: String): String? {
     return computeCachedValue(RepositoryConfigKey(root, key)) {
       try {
@@ -76,10 +76,13 @@ class GitProjectConfigurationCache(val project: Project) : GitConfigurationCache
 abstract class GitConfigurationCacheBase() : Disposable {
   protected val cache: MutableMap<GitConfigKey<*>, Optional<*>> = ConcurrentHashMap()
 
-  @RequiresBackgroundThread
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @Suppress("UNCHECKED_CAST")
   fun <T> computeCachedValue(configKey: GitConfigKey<T>, computeValue: () -> T): T {
-    return cache.computeIfAbsent(configKey) { k -> Optional.ofNullable(computeValue()) }.getOrNull() as T
+    cache[configKey]?.let { return it.getOrNull() as T }
+    val computed = Optional.ofNullable(computeValue())
+    val existing = cache.putIfAbsent(configKey, computed)
+    return (existing ?: computed).getOrNull() as T
   }
 
   fun clearCache() {

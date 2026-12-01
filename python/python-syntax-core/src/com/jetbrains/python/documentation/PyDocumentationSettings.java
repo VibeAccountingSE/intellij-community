@@ -153,6 +153,18 @@ public abstract class PyDocumentationSettings
     }
   }
 
+  public final boolean isInspectDocstring() {
+    return getState().myInspectDocstring;
+  }
+
+  public final void setInspectDocstring(boolean inspect) {
+    var state = getState();
+    state.myInspectDocstring = inspect;
+    if (myModule != null) {
+      loadState(state);
+    }
+  }
+
   public final boolean isRenderExternalDocumentation() {
     return getState().myRenderExternalDocumentation;
   }
@@ -172,6 +184,8 @@ public abstract class PyDocumentationSettings
     public boolean myAnalyzeDoctest = true;
     @OptionTag("renderExternalDocumentation")
     public boolean myRenderExternalDocumentation;
+    @OptionTag("inspectDocstrings")
+    public boolean myInspectDocstring;
 
     @ApiStatus.Internal
     public ServiceState(@NotNull DocStringFormat docStringFormat) {
@@ -186,20 +200,12 @@ public abstract class PyDocumentationSettings
       return myDocStringFormat;
     }
 
-    public void setFormat(@NotNull DocStringFormat format) {
-      myDocStringFormat = format;
-    }
-
-    // Legacy name of the field to preserve settings format
-    @SuppressWarnings("unused")
-    @OptionTag("myDocStringFormat")
-    public @NotNull String getFormatName() {
-      return myDocStringFormat.getName();
-    }
-
-    @SuppressWarnings("unused")
-    public void setFormatName(@NotNull String name) {
-      myDocStringFormat = DocStringFormat.fromNameOrPlain(name);
+    public void setFormat(@Nullable DocStringFormat format) {
+      if (format == null) {
+        myDocStringFormat = DocStringFormat.PLAIN;
+      } else {
+        myDocStringFormat = format;
+      }
     }
   }
 

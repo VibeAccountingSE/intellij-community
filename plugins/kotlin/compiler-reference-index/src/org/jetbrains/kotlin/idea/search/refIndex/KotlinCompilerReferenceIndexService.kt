@@ -15,13 +15,14 @@ import com.intellij.compiler.server.BuildManagerListener
 import com.intellij.compiler.server.CustomBuilderMessageHandler
 import com.intellij.compiler.server.PortableCachesLoadListener
 import com.intellij.ide.highlighter.JavaFileType
+import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.lang.injection.InjectedLanguageManager
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
-import com.intellij.openapi.diagnostic.rethrowControlFlowException
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.externalSystem.service.project.manage.ProjectDataImportListener
 import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.module.Module
@@ -213,7 +214,10 @@ class KotlinCompilerReferenceIndexService(private val project: Project, private 
     }
 
     internal class KCRIIsUpToDateConsumer : IsUpToDateCheckConsumer {
-        override fun isApplicable(project: Project): Boolean = isEnabled(project) && KotlinCompilerReferenceIndexStorage.hasIndex(project)
+        override fun isApplicable(project: Project): Boolean = TrustedProjects.isProjectTrusted(project)
+                && isEnabled(project)
+                && KotlinCompilerReferenceIndexStorage.hasIndex(project)
+
         override fun isUpToDate(project: Project, isUpToDate: Boolean) {
             if (!isUpToDate) {
                 return

@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.packaging.conda
 
 import com.intellij.openapi.application.edtWriteAction
@@ -8,11 +8,13 @@ import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.writeText
+import com.intellij.platform.eel.EelApi
 import com.intellij.psi.PsiFile
 import com.intellij.python.community.impl.conda.environmentYml.CondaEnvironmentYmlSdkUtils.ENV_YAML_FILE_NAME
 import com.intellij.python.community.impl.conda.environmentYml.CondaEnvironmentYmlSdkUtils.ENV_YML_FILE_NAME
 import com.intellij.python.community.impl.conda.environmentYml.format.CondaEnvironmentYmlParser
 import com.intellij.python.community.impl.conda.environmentYml.format.EnvironmentYmlModifier
+import com.intellij.python.sdk.backend.PythonInterpreter
 import com.jetbrains.python.PyBundle
 import com.jetbrains.python.errorProcessing.PyResult
 import com.jetbrains.python.getOrThrow
@@ -22,8 +24,11 @@ import com.jetbrains.python.packaging.common.PythonOutdatedPackage
 import com.jetbrains.python.packaging.common.PythonPackage
 import com.jetbrains.python.packaging.common.PythonRepositoryPackageSpecification
 import com.jetbrains.python.packaging.common.toPythonPackages
+import com.jetbrains.python.conda.loadPythonCondaPath
 import com.jetbrains.python.packaging.management.DependenciesExporter
+import com.intellij.python.pyproject.PyDependencyGroup
 import com.jetbrains.python.packaging.management.PyWorkspaceMember
+import com.jetbrains.python.packaging.management.PythonManagerCliSpec
 import com.jetbrains.python.packaging.management.PythonPackageInstallRequest
 import com.jetbrains.python.packaging.management.PythonPackageManager
 import com.jetbrains.python.packaging.management.PythonPackageManagerEngine
@@ -36,7 +41,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import java.nio.file.Path
 
-internal class CondaPackageManager(project: Project, sdk: Sdk) : PythonPackageManager(project, sdk) {
+internal class CondaPackageManager(project: Project, interpreter: PythonInterpreter) : PythonPackageManager(project, interpreter) {
   override val repositoryManager: PythonRepositoryManager = CondaRepositoryManger(project, sdk).also {
     Disposer.register(this, it)
   }
@@ -48,6 +53,10 @@ internal class CondaPackageManager(project: Project, sdk: Sdk) : PythonPackageMa
 
   private val condaPackageEngine = CondaPackageManagerEngine(sdk)
   private val pipPackageEngine = PipPackageManagerEngine(project, sdk)
+
+  override fun getCliSpecs(eelApi: EelApi): List<PythonManagerCliSpec> = listOf(
+    PythonManagerCliSpec("conda", { loadPythonCondaPath(eelApi.descriptor) }),
+  )
 
   override val dependenciesExporter: DependenciesExporter
     get() = object : DependenciesExporter {
@@ -117,6 +126,7 @@ internal class CondaPackageManager(project: Project, sdk: Sdk) : PythonPackageMa
     installRequest: PythonPackageInstallRequest,
     options: List<String>,
     module: Module?,
+    dependencyGroup: PyDependencyGroup?,
   ): PyResult<Unit> = when (installRequest) {
     is PythonPackageInstallRequest.ByLocation -> pipPackageEngine.installPackageCommand(installRequest, options)
     is PythonPackageInstallRequest.ByRepositoryPythonPackageSpecifications -> installSeveralPackages(installRequest.specifications, options)
@@ -133,7 +143,7 @@ internal class CondaPackageManager(project: Project, sdk: Sdk) : PythonPackageMa
       manager.updatePackageCommand(*specs.toTypedArray())
     }
 
-  override suspend fun uninstallPackageCommand(vararg pythonPackages: String, workspaceMember: PyWorkspaceMember?): PyResult<Unit> {
+  override suspend fun uninstallPackageCommand(vararg pythonPackages: String, workspaceMember: PyWorkspaceMember?, dependencyGroup: PyDependencyGroup?): PyResult<Unit> {
     val installedPackagesForRemove = listInstalledPackagesSnapshot().mapNotNull {
       it.takeIf { it.name in pythonPackages }
     }
@@ -141,12 +151,12 @@ internal class CondaPackageManager(project: Project, sdk: Sdk) : PythonPackageMa
     val pipPackages = installedPackagesForRemove - condaPackages
 
     if (condaPackages.isNotEmpty()) {
-      condaPackageEngine.uninstallPackageCommand(*condaPackages.map { it.name }.toTypedArray(), workspaceMember = workspaceMember).getOr {
+      condaPackageEngine.uninstallPackageCommand(*condaPackages.map { it.name }.toTypedArray(), workspaceMember = workspaceMember, dependencyGroup = dependencyGroup).getOr {
         return it
       }
     }
     if (pipPackages.isNotEmpty()) {
-      pipPackageEngine.uninstallPackageCommand(*pipPackages.map { it.name }.toTypedArray(), workspaceMember = workspaceMember).getOr {
+      pipPackageEngine.uninstallPackageCommand(*pipPackages.map { it.name }.toTypedArray(), workspaceMember = workspaceMember, dependencyGroup = dependencyGroup).getOr {
         return it
       }
     }

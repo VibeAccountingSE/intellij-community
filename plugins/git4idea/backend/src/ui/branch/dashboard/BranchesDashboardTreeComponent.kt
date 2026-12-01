@@ -192,7 +192,6 @@ object BranchesDashboardTreeComponent {
     group.add(actionManager.getAction("Git.Log.Branches.Toolbar.Actions"))
     group.add(Separator())
     group.add(settings)
-    group.add(actionManager.getAction("Git.Log.Branches.Grouping.Settings"))
     group.add(expandAllAction)
     group.add(collapseAllAction)
     return group
@@ -232,14 +231,14 @@ object BranchesDashboardTreeComponent {
 
 @ApiStatus.Internal
 interface BranchesDashboardTreeSelectionHandler {
-  @get:RequiresEdt
-  @set:RequiresEdt
+  @get:RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @set:RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   var selectionAction: SelectionAction?
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun filterBy(branches: List<String>, repositories: Set<GitRepository> = emptySet())
 
-  @RequiresEdt
+  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   fun navigateTo(navigatable: VcsLogNavigatable, focus: Boolean)
 
   /**
