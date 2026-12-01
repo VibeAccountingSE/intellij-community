@@ -27,7 +27,6 @@ open class VibeAccountingProperties(
 
     productLayout.bundledPluginModules = DEFAULT_BUNDLED_PLUGINS + persistentListOf(
       // AI core
-      "intellij.agent.workbench.plugin",
       "intellij.mcpserver",
       // File editing support
       "intellij.json",
