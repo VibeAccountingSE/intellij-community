@@ -5,13 +5,7 @@
     <moduleType id="GENERAL_MODULE" implementationClass="com.intellij.openapi.module.GeneralModuleType"/>
     <projectAttachProcessor implementation="com.intellij.platform.ModuleAttachProcessor"/>
     <newProjectWizard.generator implementation="com.intellij.ide.wizard.language.EmptyProjectGeneratorNewProjectWizard"/>
+    <!-- Replaces WelcomeScreen.CreateNewProject, which the bundled Java plugin also registers -->
+    <actionConfigurationCustomizer implementation="com.vibeaccounting.ide.wizard.VibeAccountingActionCustomizer"/>
   </extensions>
-
-  <actions>
-    <action id="WelcomeScreen.CreateNewProject"
-            class="com.vibeaccounting.ide.wizard.VibeAccountingNewProjectAction"
-            text="New Project">
-      <add-to-group group-id="NewProjectOrModuleGroup"/>
-    </action>
-  </actions>
 </idea-plugin>
