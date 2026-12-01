@@ -1,7 +1,7 @@
 <component xmlns="http://jetbrains.org/intellij/schema/application-info">
-  <version major="2026" minor="2" micro="0" patch="0" full="0.1.0" eap="false"/>
+  <version major="2026" minor="3" micro="0" patch="0" full="0.1.0" eap="false"/>
   <company name="VibeAccountingSE" url="https://github.com/VibeAccountingSE" copyrightStart="2025"/>
-  <build number="VA-__BUILD__" date="__BUILD_DATE__" majorReleaseDate="20260716"/>
+  <build number="VA-__BUILD__" date="__BUILD_DATE__" majorReleaseDate="20261105"/>
   <logo url="/vibe_accounting_splash.png"/>
   <icon svg="/vibe-accounting.svg" svg-small="/vibe-accounting_16.svg"/>
   <icon-eap svg="/vibe-accounting.svg" svg-small="/vibe-accounting_16.svg"/>
