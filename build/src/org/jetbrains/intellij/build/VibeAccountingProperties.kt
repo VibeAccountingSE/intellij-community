@@ -98,7 +98,7 @@ open class VibeAccountingProperties(
   override fun getSystemSelector(
     appInfo: ApplicationInfoProperties,
     buildNumber: String,
-  ): String = "VibeAccounting0.1"
+  ): String = "VibeAccounting0.2"
 
   override fun getBaseArtifactName(
     appInfo: ApplicationInfoProperties,
