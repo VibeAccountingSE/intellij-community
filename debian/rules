@@ -38,3 +38,12 @@ override_dh_strip_nondeterminism:
 	# shifts the central directory and corrupts the IKV offsets, causing
 	# a launch-time crash.  Skip the entire /opt tree.
 	dh_strip_nondeterminism --exclude=opt/
+
+override_dh_dwz:
+	# The binaries under /opt are prebuilt by JetBrains, without usable
+	# DWARF data; dwz fails on several of them (e.g. libghostty-vt.so).
+
+override_dh_clean:
+	# dh_clean deletes *~ files, but upstream tracks one generated file
+	# with that suffix.
+	dh_clean -X_DotEnvLexer.java~
