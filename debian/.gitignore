@@ -1,0 +1,9 @@
+# debhelper build output: never commit (see net.h3 packaging rules)
+/vibe-accounting/
+/.debhelper/
+/tmp/
+/files
+/*.substvars
+/*.debhelper
+/*.debhelper.log
+/debhelper-build-stamp
