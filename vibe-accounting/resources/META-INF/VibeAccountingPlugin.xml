@@ -1,5 +1,8 @@
 <idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude">
   <module value="com.intellij.modules.all"/>
-
-  <xi:include href="/META-INF/PlatformLangPlugin.xml"/>
+  <module value="com.intellij.modules.idea"/>
+  <module value="com.intellij.modules.java-capable"/>
+  <module value="com.intellij.modules.lang"/>
+  <module value="com.intellij.modules.lang.actions"/>
+  <module value="com.intellij.modules.platform"/>
 </idea-plugin>
