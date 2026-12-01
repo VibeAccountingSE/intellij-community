@@ -11,6 +11,8 @@ Architecture: amd64
 Depends: ${misc:Depends}, libx11-6, libxrender1, libxi6, libxtst6, libfontconfig1, fonts-dejavu
 Description: AI-assisted accounting IDE
  Vibe Accounting is a purpose-built IDE for accounting workflows,
- based on the IntelliJ Platform. It bundles Agent Workbench, MCP
- server, Git integration, and a lean set of editing plugins for
- structured data files (JSON, YAML, Markdown, Properties, TOML).
+ based on the IntelliJ Platform 2026.3. It bundles the MCP server,
+ Git integration, the terminal, the Java plugin, and a lean set of
+ editing plugins for structured data files (JSON, YAML, Markdown,
+ Properties, TOML). JetBrains Air, the workspace for coding agents,
+ can be installed from the JetBrains Marketplace.

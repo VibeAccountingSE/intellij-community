@@ -1,3 +1,14 @@
+vibe-accounting (0.2.0) resolute; urgency=medium
+
+  * Mission 4: Vibe Accounting 0.2.0
+  * Based on IntelliJ Platform 2026.3
+  * Agent Workbench dropped (no longer open source); JetBrains Air
+    installs from the Marketplace instead
+  * Bundles the Java plugin, required by Multi-Project Workspace 263.x
+  * Multi-Project Workspace updated to 263.7307.200
+
+ -- Rene Malmgren <duke_h3@dwdc.club>  Tue, 01 Dec 2026 13:00:00 +0000
+
 vibe-accounting (0.1.0) resolute; urgency=medium
 
   * Mission 3: First packaged build
